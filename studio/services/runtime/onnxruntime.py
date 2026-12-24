@@ -42,6 +42,7 @@ PP9.5 - CUDA shared library preload + session-creation fallback:
 from __future__ import annotations
 
 import ctypes
+import glob
 import importlib
 import logging
 import os
@@ -245,8 +246,7 @@ def _resolve_cuda_major() -> Optional[int]:
     2. torch is a CPU build / not installed -> fall back to the nvidia-smi
        driver version via torch.recommend_cu_tag (imported locally to avoid a
        circular import between torch.py and onnxruntime.py) to get a cu tag:
-       `cu128`->12, `cu130`->13. The current recommend_cu_tag table tops out
-       at cu128, so this fallback always returns 12 today.
+       `cu128`->12, `cu132`->13.
     3. Neither available (no GPU, no torch) -> None; callers fall back to
        DEFAULT_CUDA_MAJOR (=12).
     """
@@ -295,15 +295,19 @@ def _add_torch_dll_dirs_windows() -> dict[str, Any]:
     except ImportError:
         return {"added": added, "errors": errors, "candidates": 0}
     lib = os.path.join(os.path.dirname(torch.__file__), "lib")
-    if not os.path.isdir(lib):
-        return {"added": added, "errors": errors, "candidates": 0}
-    try:
-        # Windows-only API since Python 3.8; not present on other platforms
-        os.add_dll_directory(lib)  # type: ignore[attr-defined]
-        added.append(lib)
-    except (OSError, AttributeError) as exc:
-        errors.append((lib, str(exc)))
-    return {"added": added, "errors": errors, "candidates": 1}
+    # torch 2.16+ no longer bundles the DLLs: they come from NVIDIA's own packages next to it
+    nvidia = os.path.join(os.path.dirname(os.path.dirname(torch.__file__)), "nvidia")
+    folders = [lib, *sorted({os.path.dirname(dll) for pattern in ("*/bin/*.dll", "*/bin/x86_64/*.dll")
+                             for dll in glob.glob(os.path.join(nvidia, pattern))})]
+    folders = [folder for folder in folders if os.path.isdir(folder)]
+    for folder in folders:
+        try:
+            # Windows-only API since Python 3.8; not present on other platforms
+            os.add_dll_directory(folder)  # type: ignore[attr-defined]
+            added.append(folder)
+        except (OSError, AttributeError) as exc:
+            errors.append((folder, str(exc)))
+    return {"added": added, "errors": errors, "candidates": len(folders)}
 
 
 def _preload_torch_cuda_libs() -> dict[str, Any]:

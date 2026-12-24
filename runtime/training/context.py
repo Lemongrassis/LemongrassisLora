@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import torch
 
+from training.state_writer import StateWriter
+
 if TYPE_CHECKING:
     from training.losses.protocol import LossProtocol
 
@@ -80,6 +82,16 @@ class TrainingContext:
     # swapped in for each preview and swapped back after; None = previews use
     # the training base
     preview_base: Any = None
+
+    # Partial checkpointing: fits the number of blocks without recompute to the
+    # free VRAM before every forward (training/checkpoint_fit.py); None = off
+    checkpoint_fit: Any = None
+
+    # Step of the latest periodic preview (see loop._periodic_samples)
+    last_sampled_step: int = -1
+
+    # Writes the automatic recovery point in the background (training/state_writer.py)
+    state_writer: Any = field(default_factory=StateWriter)
 
     # --- filled by dataset_phase ---
     bucket_mgr: Any = None
@@ -249,6 +261,8 @@ class TrainingContext:
             self.wandb_monitor.finish()
         except Exception:
             pass
+        # A recovery point being written right now is the freshest one: let it finish
+        self.state_writer.wait()
         # emit happens after wandb finish -- so all I/O is done by the time the supervisor reads the event.
         emit_event("pause_state", {
             "state_path": str(self.last_auto_epoch_state_path) if self.last_auto_epoch_state_path else None,

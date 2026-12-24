@@ -27,7 +27,7 @@ def save_training_state(
     loss_history=None, rng_state=None, monitor_state=None,
     scheduler=None, timestep_sampler=None, sra_aligner=None,
     scaler=None, model_family=None, ema=None, epoch_batch_offset=0,
-    extras=None,
+    extras=None, writer=None, after=None,
 ):
     """Save the full training state, to support resuming from checkpoint.
 
@@ -40,6 +40,10 @@ def save_training_state(
     adaptive samplers (InfoNoise). A stateless sampler's (baseline)
     state_dict() is {}, and is skipped so the ckpt file doesn't grow for
     nothing.
+
+    writer (state_writer.StateWriter): the file is written in the background
+    from a copy; ``after`` runs once it is complete. Without a writer the call
+    returns with the file on disk.
     """
     state = {
         "lora_state_dict": injector.state_dict(),
@@ -101,13 +105,22 @@ def save_training_state(
     # a sibling tmp file first and then renaming means the old file either
     # stays fully intact or is fully replaced by the new one.
     path = Path(path)
-    tmp_path = path.with_name(path.name + ".tmp")
-    try:
-        torch.save(state, tmp_path)
-        os.replace(tmp_path, path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
-    logger.info(f"Training state saved: {path} (epoch={epoch}, step={global_step})")
+
+    def write(content):
+        tmp_path = path.with_name(path.name + ".tmp")
+        try:
+            torch.save(content, tmp_path)
+            os.replace(tmp_path, path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        logger.info(f"Training state saved: {path} (epoch={epoch}, step={global_step})")
+
+    if writer is not None:
+        writer.submit(state, write, after or (lambda: None))
+    else:
+        write(state)
+        if after is not None:
+            after()
 
 
 def load_training_state(path, injector, optimizer, scheduler=None, timestep_sampler=None, sra_aligner=None, scaler=None, expected_family=None, ema=None, extras_out=None):

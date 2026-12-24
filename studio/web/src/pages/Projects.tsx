@@ -21,6 +21,7 @@ type ProjectSort = 'queue' | 'finish' | 'updated' | 'created' | 'title'
 type ProjectFilter = 'all' | 'active' | 'archived'
 
 const DAY = 86400
+const PAUSED_SHOWN = 3
 
 function formatProjectTime(ts: number): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -196,10 +197,16 @@ export default function ProjectsPage() {
   // ── live tasks for "what is happening right now" ──────────────────────────
   const liveTasks = useMemo(() => {
     const order = new Map(forecast.map(({ task }, i) => [task.id, i]))
-    const rank = (task: Task) => (task.status === 'running' ? 0 : task.status === 'pending' ? 1 : task.status === 'scheduled' ? 2 : 3)
-    return tasks
-      .filter((task) => task.status === 'running' || task.status === 'pending' || task.status === 'scheduled' || task.status === 'paused')
+    const rank = (task: Task) => (task.status === 'running' ? 0 : task.status === 'pending' ? 1 : 2)
+    const live = tasks
+      .filter((task) => task.status === 'running' || task.status === 'pending' || task.status === 'scheduled')
       .sort((a, b) => rank(a) - rank(b) || (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99) || a.created_at - b.created_at)
+    // Paused runs pile up over months: only the latest few belong to "now", the queue has them all.
+    const paused = tasks
+      .filter((task) => task.status === 'paused')
+      .sort((a, b) => (b.paused_at ?? b.created_at) - (a.paused_at ?? a.created_at))
+      .slice(0, PAUSED_SHOWN)
+    return [...live, ...paused]
   }, [tasks, forecast])
 
   const handleCreate = async (form: NewProjectForm) => {

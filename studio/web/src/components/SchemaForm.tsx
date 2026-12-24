@@ -55,7 +55,7 @@ const SUBGROUPS: Record<string, Subgroup[]> = {
     { key: 'loraBlocks', fields: ['lora_reg_dims'] },
   ],
   dataset: [
-    { key: 'datasetMain', fields: ['resolution', 'aspect_ratio_limit', 'bucket_min_reso', 'bucket_max_reso', 'bucket_step'], rest: true },
+    { key: 'datasetMain', fields: ['resolution', 'aspect_ratio_limit', 'bucket_min_reso', 'bucket_max_reso', 'bucket_step', 'bucket_no_upscale'], rest: true },
     { key: 'regSet', fields: ['reg_caption', 'reg_weight'] },
   ],
   training: [
@@ -70,11 +70,11 @@ const SUBGROUPS: Record<string, Subgroup[]> = {
     { key: 'lossDop', fields: ['dop_enabled', 'dop_weight', 'dop_ratio'], switchesFirst: true },
   ],
   system: [
-    { key: 'sysMain', fields: ['mixed_precision', 'attention_backend', 'num_workers', 'low_vram', 'cache_latents', 'text_encoder_cache', 'block_swap_preflight', 'cache_encode_tiled', 'cache_encode_tile_px', 'cache_encode_tile_overlap', 'cache_encode_max_pixels'] },
+    { key: 'sysMain', fields: ['mixed_precision', 'attention_backend', 'compile_blocks', 'num_workers', 'low_vram', 'cache_latents', 'text_encoder_cache', 'block_swap_preflight', 'cache_encode_tiled', 'cache_encode_tile_px', 'cache_encode_tile_overlap', 'cache_encode_max_pixels'] },
     { key: 'sysOpt', fields: ['vae_cache_batch_size', 'blocks_to_swap', 'vae_tiling', 'navit_packing', 'kv_trim'], rest: true },
   ],
   output: [
-    { key: 'outMain', fields: ['save_every_epochs', 'save_every_steps', 'save_state_every_epochs', 'save_state_every_steps', 'auto_state_every_minutes', 'crash_auto_restarts', 'seed'], rest: true },
+    { key: 'outMain', fields: ['save_every_epochs', 'save_every_steps', 'save_state_every_epochs', 'save_state_every_steps', 'save_state_keep_last', 'auto_state_every_minutes', 'crash_auto_restarts', 'seed'], rest: true },
     { key: 'outResume', fields: ['resume_lora', 'resume_state'] },
   ],
   sample: [

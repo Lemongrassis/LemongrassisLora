@@ -15,6 +15,7 @@ import SampleThumbnail from '../components/SampleThumbnail'
 import { useDialog } from '../components/Dialog'
 import { useToast } from '../components/Toast'
 import KebabMenu, { type KebabItem } from '../components/ds/KebabMenu'
+import { ExtendTaskModal } from '../components/ExtendTaskModal'
 import PageHead from '../components/ds/PageHead'
 import YamlLines from '../components/ds/YamlLines'
 import { copyText } from '../lib/clipboard'
@@ -74,6 +75,7 @@ export default function QueueDetailPage() {
   const [busy, setBusy] = useState(false)
   const [tab, setTab] = useState<Tab>(() => (typeof window === 'undefined' ? 'overview' : tabFromHash(window.location.hash) ?? 'overview'))
   const [pauseModalOpen, setPauseModalOpen] = useState(false)
+  const [extendOpen, setExtendOpen] = useState(false)
   const [outputs, setOutputs] = useState<TaskOutputs | null>(null)
 
   // tab → hash write-back (syncs the URL when a tab button is clicked; replaceState avoids a router re-render)
@@ -268,6 +270,7 @@ export default function QueueDetailPage() {
     ...(task.project_id && task.version_id && isTrain
       ? [{ label: t('queue.openConfig'), onSelect: () => navigate(`/projects/${task.project_id}/v/${task.version_id}/train`) }]
       : []),
+    ...(task.is_extendable ? [{ label: t('queue.extend.menu'), onSelect: () => setExtendOpen(true) }] : []),
     ...(isTerminal && task.is_resumable ? [{ label: t('queue.retry'), onSelect: () => void retry() }] : []),
     ...(!isTerminal ? [{ label: t('queueDetail.cancelTask'), tone: 'err' as const, onSelect: () => void cancel(), disabled: busy }] : []),
     ...(isTerminal ? [{ label: t('queueDetail.deleteRecord'), tone: 'err' as const, onSelect: () => void remove(), disabled: busy }] : []),
@@ -348,6 +351,9 @@ export default function QueueDetailPage() {
       {/* ADR §4.3 pausing-progress modal — same component as Queue.tsx; locks the UI so the user watches the progress. */}
       {pauseModalOpen && task && (
         <PauseProgressModal taskId={task.id} taskName={task.name} onClose={() => setPauseModalOpen(false)} />
+      )}
+      {extendOpen && task && (
+        <ExtendTaskModal task={task} onClose={() => setExtendOpen(false)} onDone={() => { setExtendOpen(false); void reload() }} />
       )}
     </div>
   )

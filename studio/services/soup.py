@@ -47,7 +47,8 @@ _SCALE_KEY_RE = re.compile(r"\.(alpha|scale)$")
 
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9 ._()\[\]-]+$")
 
-MAX_INPUTS = 12
+#: A whole run is 15-40 saved steps, and averaging over its steps wants all of them
+MAX_INPUTS = 60
 
 
 class SoupError(Exception):

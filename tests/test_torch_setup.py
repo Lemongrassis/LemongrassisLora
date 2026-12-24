@@ -13,6 +13,8 @@ from studio.services.runtime import torch as ts
 
 
 @pytest.mark.parametrize("driver,expected", [
+    ("621.40", "cu132"),
+    ("595.00", "cu132"),
     ("570.15", "cu128"),  # >= 555 → cu128
     ("555.86", "cu128"),
     ("550.10", "cu126"),

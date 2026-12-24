@@ -41,6 +41,10 @@ import torch
 
 logger = logging.getLogger(__name__)
 
+#: Weights converted to fp32 at a time while updating the shadow (elements): large enough to
+#: batch a small LoRA into a few calls, small enough not to copy a full LoKr at once.
+_UPDATE_CHUNK = 16 * 1024 * 1024
+
 
 class AdapterEma:
     """An EMA shadow copy of trainable parameters.
@@ -108,8 +112,15 @@ class AdapterEma:
             self.updates += 1
             return
         d = self.effective_decay()
-        for shadow, param in zip(self._shadow, self.params):
-            shadow.mul_(d).add_(param.detach().float(), alpha=1.0 - d)
+        start = size = 0
+        for end, param in enumerate(self.params, start=1):
+            size += param.numel()
+            if size < _UPDATE_CHUNK and end < len(self.params):
+                continue
+            shadows = self._shadow[start:end]
+            torch._foreach_mul_(shadows, d)
+            torch._foreach_add_(shadows, [p.detach().float() for p in self.params[start:end]], alpha=1.0 - d)
+            start, size = end, 0
         self.updates += 1
 
     # ------------------------------------------------------------------ saving

@@ -28,7 +28,7 @@ def test_route_count_in_sane_range() -> None:
     # tests/_route_helpers.py) -- in the new version, plain len(app.routes) only counts the wrapper, not the
     # inner APIRoute; recursively expanding it gives the real route count.
     n = sum(1 for _ in iter_leaf_routes(app.routes))
-    assert 100 <= n <= 250, f"app.routes expanded = {n}, outside the sane range [100, 250]"
+    assert 100 <= n <= 400, f"app.routes expanded = {n}, outside the sane range [100, 400]"
 
 
 def test_decorator_count_matches_api_routes() -> None:

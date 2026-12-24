@@ -82,7 +82,6 @@ function renderLayout(path = '/projects/3') {
   return render(
     <MemoryRouter
       initialEntries={[path]}
-      future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
     >
       <DialogProvider>
         <ProjectSetterContext.Provider value={(v) => { lastCtx = v }}>

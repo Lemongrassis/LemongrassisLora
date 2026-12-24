@@ -1,5 +1,5 @@
-/// <reference types="vitest" />
-import { defineConfig } from 'vite'
+// vitest's version of defineConfig: vite's own doesn't know the `test` section
+import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
 // In dev, reverse-proxy /api and /samples to FastAPI (default 127.0.0.1:8765).

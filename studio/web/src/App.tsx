@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 'react'
 import {
   createBrowserRouter,
   Navigate,
@@ -22,26 +22,34 @@ import {
 } from './context/ProjectContext'
 import { useSettingsDrawer } from './lib/SettingsDrawer'
 import ProjectsPage from './pages/Projects'
-import EditLoraPage from './pages/EditLora'
-import DatasetsPage from './pages/datasets/DatasetsPage'
-import DatasetPage from './pages/datasets/DatasetPage'
-import QueuePage from './pages/Queue'
-import QueueDetailPage from './pages/QueueDetail'
-import ProjectLayout from './pages/project/Layout'
-import ProjectOverview from './pages/project/Overview'
-import CurationPage from './pages/project/steps/Curation'
-import DownloadPage from './pages/project/steps/Download'
-import PairsPage from './pages/project/steps/Pairs'
-import PreprocessHub from './pages/project/steps/PreprocessHub'
-import RegularizationPage from './pages/project/steps/Regularization'
-import TagEditPage from './pages/project/steps/TagEdit'
-import TrainPage from './pages/project/steps/Train'
-import GeneratePage from './pages/tools/Generate'
-import MonitorPage from './pages/tools/Monitor'
-import PresetsPage from './pages/tools/Presets'
-import SoupPage from './pages/tools/Soup'
-import GraphPage from './pages/tools/Graph'
-import WikiPage from './pages/wiki/WikiPage' // Wiki (experimental)
+
+// Each page is a file of its own, so the app opens without loading all of them. Once it
+// has opened, the rest is fetched in the background: switching pages stays instant.
+const pageLoaders: Array<() => Promise<unknown>> = []
+function page(load: () => Promise<{ default: ComponentType }>) {
+  pageLoaders.push(load)
+  return lazy(load)
+}
+const EditLoraPage = page(() => import('./pages/EditLora'))
+const DatasetsPage = page(() => import('./pages/datasets/DatasetsPage'))
+const DatasetPage = page(() => import('./pages/datasets/DatasetPage'))
+const QueuePage = page(() => import('./pages/Queue'))
+const QueueDetailPage = page(() => import('./pages/QueueDetail'))
+const ProjectLayout = page(() => import('./pages/project/Layout'))
+const ProjectOverview = page(() => import('./pages/project/Overview'))
+const CurationPage = page(() => import('./pages/project/steps/Curation'))
+const DownloadPage = page(() => import('./pages/project/steps/Download'))
+const PairsPage = page(() => import('./pages/project/steps/Pairs'))
+const PreprocessHub = page(() => import('./pages/project/steps/PreprocessHub'))
+const RegularizationPage = page(() => import('./pages/project/steps/Regularization'))
+const TagEditPage = page(() => import('./pages/project/steps/TagEdit'))
+const TrainPage = page(() => import('./pages/project/steps/Train'))
+const GeneratePage = page(() => import('./pages/tools/Generate'))
+const MonitorPage = page(() => import('./pages/tools/Monitor'))
+const PresetsPage = page(() => import('./pages/tools/Presets'))
+const SoupPage = page(() => import('./pages/tools/Soup'))
+const GraphPage = page(() => import('./pages/tools/Graph'))
+const WikiPage = page(() => import('./pages/wiki/WikiPage')) // Wiki (experimental)
 
 /**
  * Compatibility redirect for the old `/tools/settings?section=…` path: jumps to
@@ -100,6 +108,11 @@ function RootLayout() {
   const [navOpen, setNavOpen] = useState(false)
   const location = useLocation()
 
+  useEffect(() => {
+    const id = window.setTimeout(() => pageLoaders.forEach((load) => { load().catch(() => {}) }), 1500)
+    return () => window.clearTimeout(id)
+  }, [])
+
   // Navigating from inside the drawer should close it; otherwise the freshly
   // opened page sits hidden behind the overlay.
   useEffect(() => { setNavOpen(false) }, [location.pathname])
@@ -150,7 +163,7 @@ function RootLayout() {
             {/* Each top-level page eases in; a project keeps one key so its
                 layout (and loaded project) survives step changes. */}
             <div key={pageKey(location.pathname)} className="ds-page-anim" style={{ height: '100%' }}>
-              <Outlet />
+              <Suspense fallback={null}><Outlet /></Suspense>
             </div>
           </main>
           <SettingsDrawer />
@@ -213,7 +226,6 @@ const router = createBrowserRouter(
   {
     // ADR 0012: the SPA mounts at the root path, no more /studio subpath prefix.
     basename: '/',
-    future: { v7_relativeSplatPath: true },
   },
 )
 

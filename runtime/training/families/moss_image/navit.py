@@ -27,6 +27,7 @@ def navit_packed_forward_and_loss(
     pyramid_discount: float = 0.35,
     use_checkpoint: bool = False,
     per_image_weights: torch.Tensor | None = None,
+    loss_reduction: str = "image",
 ):
     """One MOSS NaViT training step.
 
@@ -40,6 +41,8 @@ def navit_packed_forward_and_loss(
         noise_offset / pyramid_iters / pyramid_discount: passed to ``make_noise``.
         use_checkpoint: per-block gradient checkpointing.
         per_image_weights: ``[G]`` per-image weights (regularization loss_weight × loss_weighting), None = equal.
+        loss_reduction: ``image`` = mean per image, then across images; ``token`` = one mean over
+            all tokens of the pack (KohakuMoss), images weighted by their size.
 
     Returns:
         (loss, pred, info): ``pred`` is the list of per-image predictions; ``info`` has
@@ -70,14 +73,21 @@ def navit_packed_forward_and_loss(
 
     preds = model.forward_packed(noisy_list, t_per_image, contexts, use_checkpoint=use_checkpoint)
 
-    per_image = torch.stack([
-        loss_fn.compute(pred.float(), target.float(), t_per_image[i:i + 1]).mean()
+    elements = [
+        loss_fn.compute(pred.float(), target.float(), t_per_image[i:i + 1])
         for i, (pred, target) in enumerate(zip(preds, target_list))
-    ])
+    ]
+    per_image = torch.stack([e.mean() for e in elements])
     if per_image_weights is not None:
         per_image = per_image * per_image_weights.to(device=per_image.device, dtype=per_image.dtype)
 
-    loss = per_image.mean()
+    if loss_reduction == "token":
+        # KohakuMoss: one mean over every token of the pack (loss_sum / token count), so a
+        # larger image weighs in proportion to its token count
+        sizes = torch.tensor([e.numel() for e in elements], device=per_image.device, dtype=per_image.dtype)
+        loss = (per_image * sizes).sum() / sizes.sum()
+    else:
+        loss = per_image.mean()
     info = {
         "visual_seqlens": [int(p.shape[-2] * p.shape[-1]) // 4 for p in preds],
         "per_image_loss": per_image.detach(),

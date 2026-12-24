@@ -18,7 +18,9 @@ later during PP6.x; the frontend falls back to 0 when it's missing from old stat
 """
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -42,6 +44,17 @@ MONITOR_STATE: dict[str, Any] = {
 # File output path; None = don't write to disk (save_state is a silent no-op)
 _state_file: Optional[Path] = None
 
+# The file holds the whole history, so writing it after every step costs more the longer a
+# run gets (about 90 ms per step at 10 000 steps). Per-step updates are written at most once
+# per _MIN_SAVE_INTERVAL and never take more than 1/_SAVE_COST_SHARE of the run time; the
+# reader (MonitorStatePoller) publishes at 1 Hz anyway. Samples / config / the end of the run
+# are written at once.
+_MIN_SAVE_INTERVAL = 1.0
+_SAVE_COST_SHARE = 50.0
+_last_save_at = 0.0
+_last_save_cost = 0.0
+_dirty = False
+
 
 def set_state_file(path: Optional[Path | str]) -> None:
     """Configure the state JSON output path. None means don't write to disk.
@@ -50,7 +63,9 @@ def set_state_file(path: Optional[Path | str]) -> None:
     path it's left alone (checkpoint resume loads history via
     `restore_monitor_state`, this function doesn't read it).
     """
-    global _state_file
+    global _state_file, _last_save_at, _last_save_cost, _dirty
+    flush_state()
+    _last_save_at, _last_save_cost, _dirty = 0.0, 0.0, False
     if path is None:
         _state_file = None
         return
@@ -76,13 +91,35 @@ def reset_monitor() -> None:
 
 def save_state() -> None:
     """Write the current MONITOR_STATE to _state_file (if configured). Failures are silently swallowed."""
+    global _last_save_at, _last_save_cost, _dirty
     if _state_file is None:
         return
+    started = time.monotonic()
     try:
-        with open(_state_file, "w", encoding="utf-8") as f:
-            json.dump(MONITOR_STATE, f)
+        # dumps, not dump: json.dump streams through the pure-Python encoder (4-5x slower)
+        payload = json.dumps(MONITOR_STATE)
+        tmp = _state_file.with_name(_state_file.name + ".tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        try:
+            os.replace(tmp, _state_file)  # a reader never sees a half-written file
+        except PermissionError:
+            # Windows: the server has the file open for reading right now
+            _state_file.write_text(payload, encoding="utf-8")
+            tmp.unlink(missing_ok=True)
+        _dirty = False
     except Exception:
         pass
+    _last_save_at = time.monotonic()
+    _last_save_cost = _last_save_at - started
+
+
+def flush_state() -> None:
+    """Write out whatever the throttle is still holding back (end of a run / process exit)."""
+    if _dirty:
+        save_state()
+
+
+atexit.register(flush_state)
 
 
 def update_monitor(
@@ -148,7 +185,11 @@ def update_monitor(
     if MONITOR_STATE["start_time"] is None:
         MONITOR_STATE["start_time"] = time.time()
 
-    save_state()
+    global _dirty
+    _dirty = True
+    wait = max(_MIN_SAVE_INTERVAL, _last_save_cost * _SAVE_COST_SHARE)
+    if sample_path is not None or config is not None or time.monotonic() - _last_save_at >= wait:
+        save_state()
 
 
 def get_state() -> dict[str, Any]:

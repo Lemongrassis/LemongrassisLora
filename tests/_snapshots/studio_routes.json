@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated_from": "studio.server.app",
-  "count": 242,
+  "count": 256,
   "routes": [
     {
       "path": "/",
@@ -71,6 +71,22 @@
         "GET"
       ],
       "name": "get_dataset_thumbnail",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/disk-usage",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_disk_usage",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/disk-usage/clean",
+      "methods": [
+        "POST"
+      ],
+      "name": "clean_disk",
       "type": "APIRoute"
     },
     {
@@ -407,6 +423,70 @@
         "GET"
       ],
       "name": "health",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/library/datasets",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_datasets",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/library/datasets",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_dataset",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/library/datasets/{did}",
+      "methods": [
+        "DELETE"
+      ],
+      "name": "delete_dataset",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/library/datasets/{did}",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_dataset",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/library/datasets/{did}",
+      "methods": [
+        "PATCH"
+      ],
+      "name": "patch_dataset",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/library/datasets/{did}/cache",
+      "methods": [
+        "DELETE"
+      ],
+      "name": "clear_dataset_cache",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/library/datasets/{did}/cache",
+      "methods": [
+        "GET"
+      ],
+      "name": "dataset_cache",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/library/datasets/{did}/import-project",
+      "methods": [
+        "POST"
+      ],
+      "name": "import_project",
       "type": "APIRoute"
     },
     {
@@ -1002,6 +1082,22 @@
       "type": "APIRoute"
     },
     {
+      "path": "/api/projects/{pid}/versions/{vid}/datasets",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_version_datasets",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/projects/{pid}/versions/{vid}/datasets",
+      "methods": [
+        "PUT"
+      ],
+      "name": "put_version_datasets",
+      "type": "APIRoute"
+    },
+    {
       "path": "/api/projects/{pid}/versions/{vid}/eval/jobs",
       "methods": [
         "GET"
@@ -1479,6 +1575,22 @@
         "POST"
       ],
       "name": "export_task_outputs_to_data_exports",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/queue/{task_id}/extend",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_extend_info",
+      "type": "APIRoute"
+    },
+    {
+      "path": "/api/queue/{task_id}/extend",
+      "methods": [
+        "POST"
+      ],
+      "name": "extend_task",
       "type": "APIRoute"
     },
     {

@@ -19,6 +19,7 @@ import {
   type TunnelState,
 } from '../../api/client'
 import { useDialog } from '../../components/Dialog'
+import DiskUsageSection from './DiskUsageSection'
 import PathPicker from '../../components/PathPicker'
 import FieldLabel from '../../components/ds/FieldLabel'
 import { useToast } from '../../components/Toast'
@@ -60,6 +61,7 @@ const TRAINING_SECTIONS: { id: string; labelKey: string }[] = [
   { id: 'remote-access', labelKey: 'remote.title' },
   { id: 'download-source', labelKey: 'settings.modelSource' },
   { id: 'training-runtime', labelKey: 'settings.trainingRuntime' },
+  { id: 'disk', labelKey: 'settings.disk.title' },
   { id: 'pytorch', labelKey: 'settings.torch' },
   { id: 'flash-attn', labelKey: 'settings.flashAttn' },
   { id: 'xformers', labelKey: 'settings.xformers' },
@@ -455,6 +457,10 @@ export default function SettingsPage() {
             onChange={(v) => update('training', 'ram_guard', v)}
           />
         </div>
+      </SettingsSection>
+
+      <SettingsSection id="disk" title={t('settings.disk.title')}>
+        <DiskUsageSection />
       </SettingsSection>
 
       <PyTorchSection />
@@ -1644,7 +1650,7 @@ function PyTorchSection() {
           {/* Manually pick a version */}
           {advancedOpen && (
             <div className="ds-set-inline ds-set-sub">
-              {(['cu128', 'cu126', 'cu124', 'cu118', 'cpu'] as const).map((tag) => (
+              {(['cu132', 'cu128', 'cu126', 'cu124', 'cu118', 'cpu'] as const).map((tag) => (
                 <button
                   key={tag}
                   onClick={() => void reinstall(tag)}

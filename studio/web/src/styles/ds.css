@@ -1115,3 +1115,28 @@ label.ds-optcard{cursor:pointer}
 .ds-ov-ex img{width:100%;height:100%;object-fit:cover}
 @media (max-width:1100px){.ds-edit-tools{grid-template-columns:repeat(2,minmax(0,1fr))}.ds-ex-grid{grid-template-columns:minmax(0,1fr);grid-template-rows:none}.ds-ex-grid>.ds-card{min-height:360px}}
 @media (max-width:700px){.ds-edit-tools{grid-template-columns:1fr}.ds-ex-tiles{grid-template-columns:repeat(auto-fill,minmax(84px,1fr))}}
+
+/* ── Settings: disk space card ── */
+.ds-disk-total{display:flex;align-items:baseline;gap:10px;color:var(--ink-3)}
+.ds-disk-total b{font-size:22px;font-weight:600;letter-spacing:-.025em;color:var(--ink)}
+.ds-disk-bar{display:flex;gap:2px;height:10px;border-radius:999px;overflow:hidden;background:var(--sunken)}
+.ds-disk-bar i{min-width:3px;flex-basis:0}
+.ds-disk-legend{display:flex;flex-wrap:wrap;gap:5px 16px;font-size:12px;color:var(--ink-2)}
+.ds-disk-legend span{display:inline-flex;align-items:center;gap:6px}
+.ds-disk-legend i{width:8px;height:8px;border-radius:3px}
+.ds-disk-legend b{font-weight:500;color:var(--ink)}
+.ds-disk-loras{background:var(--green-600)}
+.ds-disk-states{background:#d9b04a}
+.ds-disk-images{background:#8fb0dd}
+.ds-disk-caches{background:var(--green)}
+.ds-disk-thumbs{background:var(--line-3)}
+.ds-disk-other{background:var(--ink-4)}
+.ds-disk-groups{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.ds-disk-group{display:flex;align-items:flex-start;gap:11px;padding:10px 13px;cursor:pointer}
+.ds-disk-group + .ds-disk-group{border-top:1px solid var(--line)}
+.ds-disk-group:hover{background:var(--hover)}
+.ds-disk-group input{margin-top:2px;flex:none}
+.ds-disk-group-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ds-disk-group-txt b{font-weight:500;color:var(--ink)}
+.ds-disk-group-txt small{font-size:12px;line-height:1.45;color:var(--ink-3)}
+.ds-disk-group-size{flex:none;font-weight:500;color:var(--ink)}

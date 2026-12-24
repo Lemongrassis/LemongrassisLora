@@ -214,7 +214,7 @@ def run(ctx: TrainingContext) -> None:
         ctx.dtype = torch.bfloat16
     elif args.mixed_precision == "fp16":
         ctx.dtype = torch.float16
-        ctx.scaler = torch.cuda.amp.GradScaler()
+        ctx.scaler = torch.amp.GradScaler("cuda")
     else:
         ctx.dtype = torch.float32
     # VAE precision is decoupled from training precision: under fp16, the VAE still uses

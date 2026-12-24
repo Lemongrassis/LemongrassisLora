@@ -308,32 +308,6 @@ def tokenize_t5_comfy_literal(tokenizer, texts, max_length=512):
     return input_ids, attention_mask, token_w
 
 
-def apply_t5_token_weights(cross: torch.Tensor, token_weights: torch.Tensor | None) -> torch.Tensor:
-    """Apply ComfyUI Anima t5xxl_weights to LLM adapter output.
-
-    ComfyUI multiplies the processed cross-attention embeddings by T5 token
-    weights before padding to 512 tokens. This helper keeps the behavior local
-    to callers that already precompute ``cross`` via ``preprocess_text_embeds``.
-    """
-    if token_weights is None:
-        return cross
-    weights = token_weights.to(device=cross.device, dtype=cross.dtype)
-    if weights.ndim == 1:
-        weights = weights.unsqueeze(0)
-    if weights.ndim != 2:
-        return cross
-
-    if weights.shape[0] == 1 and cross.shape[0] != 1:
-        weights = weights.expand(cross.shape[0], -1)
-    if weights.shape[0] != cross.shape[0]:
-        return cross
-    if weights.shape[1] < cross.shape[1]:
-        weights = torch.nn.functional.pad(weights, (0, cross.shape[1] - weights.shape[1]), value=1.0)
-    elif weights.shape[1] > cross.shape[1]:
-        weights = weights[:, : cross.shape[1]]
-    return cross * weights.unsqueeze(-1)
-
-
 def tokenize_t5_weighted(tokenizer, texts, max_length=512):
     """
     Follows ComfyUI's anima-kai: split into tags by comma, tokenize each tag,

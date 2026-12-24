@@ -78,6 +78,11 @@ def run(ctx: TrainingContext) -> None:
     # Restore from training state (resume from checkpoint)
     if getattr(args, "resume_state", "") and Path(args.resume_state).exists():
         _extras: dict = {}
+        # Extend (queue action): the optimizer state is loaded in full, only its
+        # learning rate stays at the value chosen for the extension (the state
+        # would bring back the stored one).
+        extend_lr = bool(getattr(args, "extend_constant_lr", False)) and ctx.optimizer is not None
+        fresh_lrs = [g.get("lr") for g in ctx.optimizer.param_groups] if extend_lr else []
         (
             ctx.start_epoch, ctx.global_step, ctx.loss_history, saved_monitor_state,
             ctx.resume_batch_offset,
@@ -94,6 +99,12 @@ def run(ctx: TrainingContext) -> None:
             _obj = getattr(ctx, _name, None)
             if _obj is not None and _extras.get(_name):
                 _obj.load_state_dict(_extras[_name])
+        if extend_lr:
+            for g, lr in zip(ctx.optimizer.param_groups, fresh_lrs):
+                if lr is not None:
+                    g["lr"] = lr
+                    g["initial_lr"] = lr
+            ctx.emit(f"Extended run: learning rate set to {args.learning_rate:g}")
         ctx.emit(f"Resumed training from checkpoint: epoch={ctx.start_epoch}, step={ctx.global_step}")
 
         # Restore the monitor panel's historical data (loss curve etc.)

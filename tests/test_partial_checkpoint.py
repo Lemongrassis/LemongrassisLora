@@ -7,10 +7,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from training.families.anima.forward import (  # noqa: E402
-    forward_with_optional_checkpoint,
-    partial_checkpoint_blocks,
-)
+from training.checkpoint_fit import partial_checkpoint_blocks  # noqa: E402
+from training.families.anima.forward import forward_with_optional_checkpoint  # noqa: E402
 
 
 def _tiny_anima(num_blocks=3):
@@ -80,23 +78,25 @@ def test_setup_sets_skip_and_respects_swap_and_low_vram():
         base.update(args)
         return SimpleNamespace(
             args=SimpleNamespace(**base),
-            family=SimpleNamespace(spec=SimpleNamespace(family_id="anima")),
+            family=SimpleNamespace(spec=SimpleNamespace(capabilities={"partial_checkpoint"})),
             model=SimpleNamespace(blocks=[None] * 28),
-            block_swap=None,
+            block_swap=None, checkpoint_fit=None, device="cpu",
         )
 
     c = ctx()
     _setup_partial_checkpoint(c)
-    assert c.model.checkpoint_skip_blocks == 7
+    assert c.checkpoint_fit.limit == 7
 
     c = ctx()
     c.block_swap = SimpleNamespace(num_swap=24)
     _setup_partial_checkpoint(c)
-    assert c.model.checkpoint_skip_blocks == 4
+    assert c.checkpoint_fit.limit == 4
 
-    for off in (dict(grad_checkpoint_partial=False), dict(grad_checkpoint=False), dict(low_vram=True)):
+    for off in (dict(grad_checkpoint_partial=False), dict(grad_checkpoint=False), dict(low_vram=True),
+                dict(dop_enabled=True), dict(navit_packing=True)):
         c = ctx(**off)
         _setup_partial_checkpoint(c)
+        assert c.checkpoint_fit is None
         assert not hasattr(c.model, "checkpoint_skip_blocks")
 
 
@@ -105,10 +105,10 @@ def test_schema_fields():
     from studio.schema import TrainingConfig
 
     cfg = TrainingConfig()
-    assert cfg.grad_checkpoint_partial is False
-    assert cfg.grad_checkpoint_skip_pct == 25
+    assert cfg.grad_checkpoint_partial is True
+    assert cfg.grad_checkpoint_skip_pct == 100
     with pytest.raises(ValidationError):
-        TrainingConfig(grad_checkpoint_skip_pct=100)
+        TrainingConfig(grad_checkpoint_skip_pct=101)
     props = TrainingConfig.model_json_schema()["properties"]
     assert props["grad_checkpoint_partial"]["group"] == "training"
     assert "grad_checkpoint==true" in props["grad_checkpoint_skip_pct"]["show_when"]

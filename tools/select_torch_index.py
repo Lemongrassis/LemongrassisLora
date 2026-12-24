@@ -9,7 +9,7 @@ with the default PyPI CPU build.
 Stdlib only -- must run right after the venv is created (only pip + setuptools present).
 
 Output:
-- Suitable driver detected -> one URL line on stdout, e.g. `https://download.pytorch.org/whl/cu128`
+- Suitable driver detected -> one URL line on stdout, e.g. `https://download.pytorch.org/whl/cu132`
 - nvidia-smi missing / parse failure / driver too old -> silent, no output (caller falls back to PyPI default)
 - Always exits 0, so bootstrap never fails because of this step
 
@@ -24,6 +24,7 @@ import sys
 
 # Note: keep this table in sync with studio/services/torch_setup.py:_DRIVER_TO_BEST_CU
 _DRIVER_TO_CU: list[tuple[int, str]] = [
+    (595, "cu132"),
     (555, "cu128"),
     (550, "cu126"),
     (545, "cu124"),

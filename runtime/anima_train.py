@@ -30,6 +30,8 @@ from pathlib import Path
 # - setdefault doesn't override a value the user has already set explicitly.
 if sys.platform.startswith("linux"):
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+# Triton 3.10 will change this default; keep the math the LoRA and INT8 kernels were measured with
+os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
 
 # The script is launched as a bare script from runtime/ (`python runtime/anima_train.py`).
 # Inject the repo root + runtime/ into sys.path so `import utils.*` / `import train_monitor` /
@@ -127,8 +129,11 @@ def main():
     from training import phases
     from training.context import TrainingContext
     from training import loop
+    from training.full_speed import keep_awake, request_full_speed
 
     args = parse_args()
+    request_full_speed()
+    keep_awake()
     ctx = TrainingContext(args=args)
     phases.bootstrap.run(ctx)
     phases.models.run(ctx)

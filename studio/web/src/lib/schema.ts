@@ -121,6 +121,7 @@ export const SCHEMA_ENUM_LABEL_KEYS: Record<string, Record<string, string>> = {
   model_family: {
     anima: 'schema.enums.modelFamily.anima',
     krea2: 'schema.enums.modelFamily.krea2',
+    moss_image: 'schema.enums.model_family.moss_image',
   },
   lora_type: {
     lora: 'schema.enums.loraType.lora',

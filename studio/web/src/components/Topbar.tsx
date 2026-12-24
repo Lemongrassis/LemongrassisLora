@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { playSound } from '../lib/sound'
 import { useTranslation } from 'react-i18next'
+import { formatDuration } from '../lib/duration'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useProjectCtx } from '../context/ProjectContext'
 import { api, isEditProject, type Task } from '../api/client'
@@ -55,22 +56,7 @@ const QueueIcon = (
 
 // ── formatting helpers ──────────────────────────────────────────────────────
 
-function formatETA(seconds: number): string {
-  if (seconds < 60) return `${Math.round(seconds)}s`
-  if (seconds < 3600) return `${Math.round(seconds / 60)}m`
-  const h = Math.floor(seconds / 3600)
-  const m = Math.round((seconds % 3600) / 60)
-  return m > 0 ? `${h}h${m}m` : `${h}h`
-}
-
-function formatElapsed(from: number): string {
-  const s = Math.max(0, (Date.now() / 1000) - from)
-  if (s < 60) return `${Math.round(s)}s`
-  if (s < 3600) return `${Math.round(s / 60)}m`
-  const h = Math.floor(s / 3600)
-  const m = Math.round((s % 3600) / 60)
-  return m > 0 ? `${h}h${m}m` : `${h}h`
-}
+const elapsedSince = (from: number) => Math.max(1, Date.now() / 1000 - from)
 
 // ── breadcrumb ──────────────────────────────────────────────────────────────
 
@@ -87,6 +73,11 @@ function useBreadcrumbs(): Crumb[] {
   if (parts[0] === 'queue') {
     if (parts.length === 1) return [{ label: t('breadcrumb.queue'), to: '/queue' }]
     return [{ label: t('breadcrumb.queue'), to: '/queue' }, { label: `#${parts[1]}`, mono: true }]
+  }
+
+  if (parts[0] === 'datasets') {
+    const list = { label: t('nav.datasets'), to: '/datasets' }
+    return parts.length === 1 ? [list] : [list, { label: `#${parts[1]}`, mono: true }]
   }
 
   if (parts[0] === 'edit') return [{ label: t('nav.editLora'), to: '/edit' }]
@@ -209,7 +200,7 @@ export default function Topbar({
       let eta = ''
       if (monitor.speed && monitor.speed > 0) {
         const remaining = (monitor.total_steps - monitor.step) / monitor.speed
-        eta = `~${formatETA(remaining)}`
+        eta = `≈ ${formatDuration(remaining, t)}`
       }
       return { pct, current: monitor.step, total: monitor.total_steps, eta, unit: 'step' as const }
     }
@@ -220,7 +211,7 @@ export default function Topbar({
     }
 
     if (monitor.start_time) {
-      const elapsed = formatElapsed(monitor.start_time)
+      const elapsed = formatDuration(elapsedSince(monitor.start_time), t)
       return { currentUnit: t('topbar.running', { elapsed }) } as const
     }
 
@@ -234,11 +225,11 @@ export default function Topbar({
   const taskLabel = projectLabel ? `${projectLabel} / ${configName}` : configName
 
   const progressSuffix = (() => {
-    if (!progress) return runningTask?.started_at ? `, ${t('topbar.running', { elapsed: formatElapsed(runningTask.started_at) })}` : ''
+    if (!progress) return runningTask?.started_at ? `, ${t('topbar.running', { elapsed: formatDuration(elapsedSince(runningTask.started_at), t) })}` : ''
     if ('pct' in progress) {
       const p = progress as { current: number; total: number; unit: string; eta?: string }
       const nums = `${p.current.toLocaleString()} / ${p.total.toLocaleString()}`
-      return `, ${p.unit} ${nums}${p.eta ? ` ${p.eta}` : ''}`
+      return `, ${t(p.unit === 'epoch' ? 'topbar.unitEpoch' : 'topbar.unitStep')} ${nums}${p.eta ? `, ${p.eta}` : ''}`
     }
     if ('currentUnit' in progress) return `, ${(progress as { currentUnit: string }).currentUnit}`
     return ''

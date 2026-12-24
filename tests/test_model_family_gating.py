@@ -116,12 +116,16 @@ def test_default_config_valid_and_yaml_roundtrip():
 
 def test_option_gates_render_expressions():
     assert sampling_option_gates("samplers") == {
-        "er_sde": "model_family==anima",
+        "er_sde": "model_family==anima||model_family==krea2",
         "dpmpp_3m_sde": "model_family==anima",
+        "dpmpp_sde": "model_family==moss_image",
+        "dpmpp_sde_gpu": "model_family==moss_image",
         "euler": "model_family==krea2||model_family==moss_image",
     }
     assert option_gates(TIMESTEP_SAMPLING_OPTION_FAMILIES) == {
         "moss_logit_normal": "model_family==moss_image",
+        "moss_staged": "model_family==moss_image",
+        "moss_truncated_logit_normal": "model_family==moss_image",
         "krea2_shift": "model_family==krea2",
     }
 
@@ -150,10 +154,9 @@ def test_cross_family_sampler_asymmetric_grandfather():
     assert (legacy.sample_sampler_name, legacy.sample_scheduler) == (
         "er_sde", "simple",
     )
-    with pytest.raises(ValueError, match="er_sde"):
-        TrainingConfig(model_family="krea2", sample_sampler_name="er_sde")
-    with pytest.raises(ValueError, match="sgm_uniform"):
-        TrainingConfig(model_family="krea2", sample_scheduler="sgm_uniform")
+    TrainingConfig(model_family="krea2", sample_sampler_name="er_sde", sample_scheduler="sgm_uniform")
+    with pytest.raises(ValueError, match="dpmpp_3m_sde"):
+        TrainingConfig(model_family="krea2", sample_sampler_name="dpmpp_3m_sde")
 
 
 def test_krea2_shift_scheduler_value_renamed_to_simple():

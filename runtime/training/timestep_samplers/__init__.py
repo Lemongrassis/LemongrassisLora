@@ -34,6 +34,7 @@ BUILDERS: dict[str, callable] = {
     "krea2_shift": krea2_shift.build,
     "moss_logit_normal": moss.build,
     "moss_truncated_logit_normal": moss.build_truncated,
+    "moss_staged": moss.build_staged,
 }
 
 
@@ -51,7 +52,7 @@ def build_timestep_sampler(args, total_steps) -> TimestepSamplerProtocol:
 
 def _build_base_sampler(args, total_steps) -> TimestepSamplerProtocol:
     mode = str(getattr(args, "timestep_sampling", "logit_normal") or "logit_normal").lower()
-    if mode in ("moss_logit_normal", "moss_truncated_logit_normal"):
+    if mode in ("moss_logit_normal", "moss_truncated_logit_normal", "moss_staged"):
         if getattr(args, "infonoise_enabled", False):
             raise ValueError(f"{mode} and infonoise_enabled cannot both define the timestep distribution")
         return BUILDERS[mode](args, total_steps)

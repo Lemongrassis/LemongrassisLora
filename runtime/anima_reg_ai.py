@@ -404,7 +404,11 @@ def _write_meta_final(
 
 
 def main() -> None:
+    from training.full_speed import keep_awake, request_full_speed
+
     args = parse_args()
+    request_full_speed()
+    keep_awake()
     cfg_path = Path(args.config)
     if not cfg_path.exists():
         logger.error(f"config file does not exist: {cfg_path}")

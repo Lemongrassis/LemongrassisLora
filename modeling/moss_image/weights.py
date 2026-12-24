@@ -3,7 +3,8 @@ from pathlib import Path
 import re
 
 import torch
-from safetensors import safe_open
+
+from modeling.weight_reader import open_weights
 
 
 def checkpoint_files(path):
@@ -35,7 +36,7 @@ def checkpoint_files(path):
 def load_split_weights(path, device='cpu', disable_mmap=False):
     result = {}
     for file in checkpoint_files(path):
-        with safe_open(str(file), framework='pt', device=str(device)) as reader:
+        with open_weights(file, device=str(device)) as reader:
             for key in reader.keys():
                 if key in result:
                     raise ValueError(f'Duplicate weight: {key}')
@@ -59,7 +60,7 @@ def load_frozen_weights(model, path, *, rename, split=None, quantize=False,
     quantized = set()
     fp8_scales = {}
     for file in checkpoint_files(path):
-        with safe_open(str(file), framework='pt', device='cpu') as reader:
+        with open_weights(file) as reader:
             for raw_key in reader.keys():
                 key = rename(raw_key)
                 if key is None or key.endswith('.comfy_attention.config'):

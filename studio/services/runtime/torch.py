@@ -31,12 +31,16 @@ logger = logging.getLogger(__name__)
 
 # Wheel index URLs published by PyTorch. https://download.pytorch.org/whl/<tag>
 # Order: newest to oldest; auto picks the first one the driver supports. New cu tags are inserted at the front.
-SUPPORTED_INDEX_TAGS: tuple[str, ...] = ("cu128", "cu126", "cu124", "cu118", "cpu")
+SUPPORTED_INDEX_TAGS: tuple[str, ...] = ("cu132", "cu128", "cu126", "cu124", "cu118", "cpu")
 
 # Driver version -> the PyTorch CUDA wheel tag that driver can run. NVIDIA drivers are backward compatible (a newer driver can run an older cu).
 # Thresholds taken from NVIDIA's official CUDA Toolkit Release Notes "Driver Required" column.
 # Source: https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html#id5
 _DRIVER_TO_BEST_CU: tuple[tuple[float, str], ...] = (
+    # cu128 stopped at torch 2.11. From 2.15 on the Windows builds have Flash Attention, so a
+    # driver that can run cu132 should get it. CUDA 13 dropped the GTX 900 / 10 series, and so
+    # did the drivers of this generation: a card that is too old never reaches this line.
+    (595.0, "cu132"),  # CUDA 13.2 → driver R595+
     (555.0, "cu128"),  # CUDA 12.8 → driver R555+
     (550.0, "cu126"),  # CUDA 12.6 -> driver R550+ (12.6 is about the same tier)
     (545.0, "cu124"),  # CUDA 12.4 → driver R545+
@@ -71,7 +75,7 @@ def detect_torch() -> dict[str, Any]:
     """Reads dist-info + probes after import, returning the current torch status.
 
     `cuda_build`:
-    - 'cu128' / 'cu126' / 'cu124' / 'cu118' —— PyTorch CUDA wheel
+    - 'cu132' / 'cu128' / 'cu126' / 'cu124' / 'cu118' —— PyTorch CUDA wheel
     - 'cpu' -- a CPU-only wheel (torch.version.cuda is None)
     - None -- torch is not installed
 
@@ -187,7 +191,7 @@ def _pip(args: list[str], timeout: int = 1800, stream: bool = False) -> tuple[in
 
 
 def _decide_target_tag(target: str) -> str:
-    """auto / cu128 / cu126 / cu124 / cu118 / cpu -> the actual cu tag.
+    """auto / cu132 / cu128 / cu126 / cu124 / cu118 / cpu -> the actual cu tag.
 
     'auto' -> uses the nvidia-smi recommendation; other values pass through as-is. An invalid value raises ValueError.
     """
@@ -232,7 +236,7 @@ def _cleanup_zombie_dirs() -> list[str]:
 def reinstall(target: str = "auto", stream: bool = False) -> dict[str, Any]:
     """Uninstalls torch + torchvision, then reinstalls per target.
 
-    target: "auto" | "cu128" | "cu126" | "cu124" | "cu118" | "cpu"
+    target: "auto" | "cu132" | "cu128" | "cu126" | "cu124" | "cu118" | "cpu"
     Returns `{"target", "tag", "index_url", "version", "stdout_tail",
             "restart_required": True, "cleaned_zombies": [...]}`.
     Raises RuntimeError on failure.

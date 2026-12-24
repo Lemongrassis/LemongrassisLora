@@ -220,7 +220,7 @@ def _load_comfy_single_file_te(
     dtype. lm_head is tied to embed -- the file doesn't contain that key, so
     tie_weights() re-ties it after loading.
     """
-    from safetensors import safe_open
+    from modeling.weight_reader import open_weights
     from transformers import AutoConfig, Qwen3VLForConditionalGeneration
 
     from training.families.krea2.quant_fp8 import (  # noqa: PLC0415
@@ -254,7 +254,7 @@ def _load_comfy_single_file_te(
     state_dict: dict[str, torch.Tensor] = {}
     scales: dict[str, torch.Tensor] = {}
     quant_blobs: dict[str, torch.Tensor] = {}
-    with safe_open(str(weights_file), framework="pt", device="cpu") as handle:
+    with open_weights(weights_file) as handle:
         for key in handle.keys():
             if key.endswith(".comfy_quant"):
                 mapped = key

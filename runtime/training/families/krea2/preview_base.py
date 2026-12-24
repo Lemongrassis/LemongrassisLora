@@ -30,6 +30,7 @@ import torch
 from safetensors import safe_open
 
 from modeling.krea2 import KREA2_CONFIG, Krea2Config
+from modeling.weight_reader import open_weights
 
 logger = logging.getLogger(__name__)
 
@@ -151,9 +152,11 @@ class Krea2PreviewBase:
 
     def _write(self, path: Path) -> None:
         self._masters()
-        with safe_open(str(path), framework="pt", device="cpu") as handle, torch.no_grad():
-            for tensor, source in self._targets(path):
-                tensor.copy_(handle.get_tensor(source).reshape(tensor.shape))
+        targets = {source: tensor for tensor, source in self._targets(path)}
+        with open_weights(path) as handle, torch.no_grad():
+            for source in handle.keys():  # file order: no jumping around the disk
+                if source in targets:
+                    handle.read_into(source, targets[source])
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         from training.sysmem import trim_working_set

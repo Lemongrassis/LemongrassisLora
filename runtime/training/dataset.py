@@ -194,6 +194,32 @@ def plan_native_fit_image(
     )
 
 
+def kohakumoss_fit(width: int, height: int, area: int, aspect_limit: float, step: int = 16) -> tuple[int, int]:
+    """KohakuMoss ``resize`` planner target ``(w, h)`` (kohakumoss_data/resolution/geometry.py::Geometry.fit,
+    ``upscale="never"``): the aspect is clamped to [1/R, R] by a centred crop, the image is scaled down
+    (never up) to at most ``area`` pixels, both sides floored to ``step``, then one side may lose a
+    step if that keeps the aspect closer to the source."""
+    lo, hi = 1.0 / aspect_limit, aspect_limit
+    cw, ch = int(width), int(height)
+    if cw / ch > hi:
+        cw = max(1, round(ch * hi))
+    elif cw / ch < lo:
+        ch = max(1, round(cw / lo))
+    scale = min(math.sqrt(area / (cw * ch)), 1.0)
+    s = step
+    tw = max(s, int(cw * scale) // s * s)
+    th = max(s, int(ch * scale) // s * s)
+    want = math.log(cw / ch)
+    options = [(th, tw), (th - s, tw), (th, tw - s)]
+    options = [(h, w) for h, w in options if h >= s and w >= s]
+    th, tw = min(options, key=lambda hw: abs(math.log(hw[1] / hw[0]) - want))
+    while tw / th > hi and tw > s:
+        tw -= s
+    while tw / th < lo and th > s:
+        th -= s
+    return tw, th
+
+
 class BucketManager:
     """ARB bucket manager.
 
@@ -279,6 +305,19 @@ class BucketManager:
         return best
 
 
+def bucket_without_upscale(mgr_for, w, h, reso):
+    """The bucket of the largest resolution up to ``reso`` that the image fills without enlarging.
+
+    ``mgr_for(reso)`` returns a BucketManager. An image too small for every bucket down to 256
+    keeps the bucket of ``reso``.
+    """
+    for smaller in range(int(reso), 255, -64):
+        bw, bh = mgr_for(smaller).get_bucket(w, h)
+        if bw <= w and bh <= h:
+            return bw, bh
+    return mgr_for(reso).get_bucket(w, h)
+
+
 class ImageDataset(Dataset):
     """
     Image dataset.
@@ -301,10 +340,17 @@ class ImageDataset(Dataset):
                  native_align=_ANIMA_LATENT.align_px, load_masks=False,
                  control_dir=None, native_text_tokens=None,
                  caption_variations=0, caption_keep_tags=1, caption_variation_tag_dropout=0.0,
-                 caption_variation_seed=0):
+                 caption_variation_seed=0, caption_variation_mode="cycle",
+                 native_target_area=0, caption_type_weights=(), bucket_no_upscale=False):
         self.data_dir = Path(data_dir)
+        # Images smaller than a resolution tier use a smaller bucket instead of being enlarged
+        self.bucket_no_upscale = bool(bucket_no_upscale)
+        self.caption_type_weights = tuple(caption_type_weights or ())
         # Caption variations (text-cache families): see training/caption_variations.py
         self.caption_variations = int(caption_variations or 0)
+        self.caption_variation_mode = str(caption_variation_mode or "cycle")
+        # KohakuMoss `resize` planner in native mode: area capped at this many pixels, 0 = off
+        self.native_target_area = int(native_target_area or 0)
         self.caption_keep_tags = int(caption_keep_tags or 0)
         self.caption_variation_tag_dropout = float(caption_variation_tag_dropout or 0.0)
         self.caption_variation_seed = int(caption_variation_seed or 0)
@@ -483,6 +529,9 @@ class ImageDataset(Dataset):
           ``target_reso`` and buckets.
         """
         if self.native_resolution:
+            if self.native_target_area > 0:
+                img_w, img_h = kohakumoss_fit(img_w, img_h, self.native_target_area,
+                                              float(self.aspect_ratio_limit), self.native_align)
             plan = plan_native_fit_image(
                 img_w, img_h,
                 max_tokens=self._native_image_budget(image),
@@ -494,6 +543,8 @@ class ImageDataset(Dataset):
         mgr = self._bucket_mgr_for(target_reso)
         if mgr is None:
             return None
+        if self.bucket_no_upscale:
+            return bucket_without_upscale(self._bucket_mgr_for, img_w, img_h, target_reso or self.resolution)
         return mgr.get_bucket(img_w, img_h)
 
     @staticmethod
@@ -529,12 +580,6 @@ class ImageDataset(Dataset):
             repeat = max(int(m.group(1)), 1)
             rest = m.group(2)
         return reso, repeat, rest
-
-    @staticmethod
-    def _parse_repeats_from_dir(name: str) -> int:
-        """Parse a Kohya-style repeat count from a folder name, e.g.
-        '5_concept' -> 5 (kept for compatibility with old callers)."""
-        return ImageDataset._parse_folder_meta(name)[1]
 
     def _bucket_mgr_for(self, reso):
         """Get the BucketManager for a given reso.
@@ -623,7 +668,7 @@ class ImageDataset(Dataset):
         # resos each get their own copy carrying their own target_reso.
         samples = []
         for s, repeat, resos in unique:
-            for target_reso in resos:
+            for target_reso in self._distinct_tiers(s, resos):
                 item = dict(s)
                 item["target_reso"] = target_reso
                 for _ in range(repeat):
@@ -638,6 +683,23 @@ class ImageDataset(Dataset):
             )
 
         return samples
+
+    def _distinct_tiers(self, sample, resos):
+        """``resos`` without the tiers that give this image the same bucket as a smaller tier.
+
+        Only possible with ``bucket_no_upscale``: a small image would otherwise be trained
+        several times at one size.
+        """
+        if not self.bucket_no_upscale or self.native_resolution or len(resos) < 2:
+            return resos
+        from PIL import Image
+        with Image.open(sample["image"]) as img:
+            w, h = img.size
+        by_size = {}
+        for reso in sorted(resos):
+            by_size.setdefault(self._target_size_for(w, h, reso), reso)
+        kept = set(by_size.values())
+        return [reso for reso in resos if reso in kept]
 
     def control_path_for(self, img_path, index: int = 0) -> Path | None:
         """Input image ``index`` for a target: <control dir>/<same subfolders>/<stem>.*, then <control dir>/<stem>.*."""
@@ -860,7 +922,8 @@ class ImageDataset(Dataset):
             caption = self._process_caption_json(sample["json_path"])
 
         if caption is None and sample.get("txt_path"):
-            caption = sample["txt_path"].read_text(encoding="utf-8").strip()
+            from .caption_variations import split_sections
+            caption = split_sections(sample["txt_path"].read_text(encoding="utf-8"))[0]
             caption = self._process_caption_txt(caption)
 
         return "" if caption is None else str(caption)
@@ -872,12 +935,24 @@ class ImageDataset(Dataset):
         key = str(sample["image"])
         variants = self._caption_variants.get(key)
         if variants is None:
-            from training.caption_variations import build_variations
-            variants = build_variations(
-                self.caption_for_sample(sample), self.caption_variations,
-                keep_tags=self.caption_keep_tags, tag_dropout=self.caption_variation_tag_dropout,
-                seed=self.caption_variation_seed,
+            from .caption_variations import (
+                build_type_variations, build_variations, build_variations_kohakumoss, split_sections,
             )
+            if self.caption_variation_mode == "types":
+                txt = sample.get("txt_path")
+                variants = build_type_variations(
+                    self.caption_for_sample(sample),
+                    split_sections(txt.read_text(encoding="utf-8"))[1] if txt else {},
+                    self.caption_variations, self.caption_type_weights,
+                    keep_tags=self.caption_keep_tags, seed=self.caption_variation_seed,
+                )
+            else:
+                build = build_variations_kohakumoss if self.caption_variation_mode == "kohakumoss" else build_variations
+                variants = build(
+                    self.caption_for_sample(sample), self.caption_variations,
+                    keep_tags=self.caption_keep_tags, tag_dropout=self.caption_variation_tag_dropout,
+                    seed=self.caption_variation_seed,
+                )
             self._caption_variants[key] = variants
         return variants
 
@@ -886,11 +961,12 @@ class ImageDataset(Dataset):
         variants = self.caption_variants_for_sample(sample)
         if len(variants) == 1:
             return variants[0]
-        from training.caption_variations import variation_slot
+        from .caption_variations import random_slot, variation_slot
+        pick = random_slot if self.caption_variation_mode == "kohakumoss" else variation_slot
         key = str(sample["image"])
         visit = self._caption_visits.get(key, 0)
         self._caption_visits[key] = visit + 1
-        return variants[variation_slot(visit, len(variants), key, self.caption_variation_seed)]
+        return variants[pick(visit, len(variants), key, self.caption_variation_seed)]
 
     def __getitem__(self, idx):
         # Default path: DataLoader can't pass extra arguments, so flip_augment

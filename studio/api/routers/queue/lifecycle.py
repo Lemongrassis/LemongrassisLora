@@ -24,7 +24,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 
 from ...deps import _supervisor
-from ...schemas.queue import EnqueueRequest, ReorderRequest, TaskNoteBody
+from ...schemas.queue import EnqueueRequest, ExtendTaskBody, ReorderRequest, TaskNoteBody
 from .... import db
 from ....domain.errors import (
     ConflictError,
@@ -58,6 +58,8 @@ _RESOURCE_CLASS_TYPES = {"exclusive": EXCLUSIVE_VIEW_TYPES, "data": DATA_VIEW_TY
 # Starting states allowed for resume (ADR 0006 Addendum 2). done is excluded -- that means
 # retraining, which goes through retry / ResumeFieldPicker.
 RESUMABLE_STATUSES = ("paused", "failed", "canceled")
+# Extend (continue at a constant LR for N more epochs / steps) also takes finished runs.
+EXTENDABLE_STATUSES = ("done", "paused", "failed", "canceled")
 
 
 def _resume_source_paths(task: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
@@ -89,6 +91,29 @@ def _is_resumable(task: dict[str, Any]) -> bool:
     return True
 
 
+def _extend_source(task: dict[str, Any]) -> tuple[Optional[Path], Optional[Path]]:
+    """(state .pt, args snapshot .config.json) an Extend continues from, or (None, None).
+
+    A paused task continues from its pause point, any other finished train task from
+    its latest automatic recovery point (overwritten at every epoch end / timed refresh,
+    and at the exact final step of a max_steps-limited run). The snapshot is the file
+    bootstrap_phase reads next to the state, so it is derived the same way.
+    """
+    if (task.get("task_type") or "train") != "train":
+        return None, None
+    if task.get("status") not in EXTENDABLE_STATUSES:
+        return None, None
+    raw = task.get("paused_state_path") if task.get("status") == "paused" else None
+    raw = raw or task.get("last_state_path")
+    if not raw:
+        return None, None
+    state = Path(raw)
+    snapshot = state.with_suffix(".config.json")
+    if not state.exists() or not snapshot.exists():
+        return None, None
+    return state, snapshot
+
+
 def _enrich_tasks(items: list[dict[str, Any]]) -> None:
     """Inject is_pausable (ADR 0006 PR-4 §8.1) + is_resumable (Addendum 2) into every row. Mutates in place."""
     try:
@@ -100,6 +125,7 @@ def _enrich_tasks(items: list[dict[str, Any]]) -> None:
             it["is_pausable"] = False
     for it in items:
         it["is_resumable"] = _is_resumable(it)
+        it["is_extendable"] = _extend_source(it)[0] is not None
 
 
 # 0.17 P-E -- upper bound on page_size for history pagination, to prevent one huge pull.
@@ -318,6 +344,7 @@ def get_queue_item(task_id: int) -> dict[str, Any]:
     except (HTTPException, DomainError):
         task["is_pausable"] = False
     task["is_resumable"] = _is_resumable(task)
+    task["is_extendable"] = _extend_source(task)[0] is not None
     return task
 
 
@@ -476,6 +503,195 @@ def resume_task(task_id: int) -> dict[str, Any]:
             "phase": _versions.get_phase(corrected_version),
         })
     return {"task_id": task_id, "status": "pending"}
+
+
+def _read_snapshot(path: Path) -> dict[str, Any]:
+    import json
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConflictError(
+            "The saved training state can't be read; start a new run instead",
+            code="task.resume_state_missing", details={"reason": str(exc)},
+        ) from exc
+    if not isinstance(data, dict) or not isinstance(data.get("args"), dict):
+        raise ConflictError(
+            "The saved training state can't be read; start a new run instead",
+            code="task.resume_state_missing",
+        )
+    return data
+
+
+def _write_snapshot(path: Path, data: dict[str, Any]) -> None:
+    """Atomic write, same as the trainer's write_config_snapshot."""
+    import json
+    import os
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _extend_point(task: dict[str, Any], args: dict[str, Any]) -> tuple[int, int]:
+    """(epoch, global_step) stored with the recovery point the extension starts from."""
+    step = task.get("paused_step") if task.get("status") == "paused" else None
+    if step is None:
+        step = task.get("last_state_step")
+    epoch = task.get("last_state_epoch")
+    if epoch is None:
+        epoch = int(args.get("epochs") or 0)
+    return int(epoch or 0), int(step or 0)
+
+
+def _load_extendable(conn: Any, task_id: int) -> tuple[dict[str, Any], Path, Path]:
+    task = db.get_task(conn, task_id)
+    if not task:
+        raise NotFoundError("Task not found", code="task.not_found", details={"task_id": task_id})
+    if (task.get("task_type") or "train") != "train" or task["status"] not in EXTENDABLE_STATUSES:
+        raise ConflictError(
+            "Only a finished, paused, failed or canceled training task can be extended",
+            code="task.not_extendable", details={"status": task["status"]},
+        )
+    state, snapshot = _extend_source(task)
+    if state is None or snapshot is None:
+        raise ConflictError(
+            "The saved training state is missing; start a new run instead",
+            code="task.resume_state_missing",
+        )
+    return task, state, snapshot
+
+
+@router.get("/api/queue/{task_id}/extend")
+def get_extend_info(task_id: int) -> dict[str, Any]:
+    """What the Extend dialog shows: the point it continues from + the current LR."""
+    with db.connection_for() as conn:
+        task, _state, snapshot = _load_extendable(conn, task_id)
+    args = _read_snapshot(snapshot)["args"]
+    epoch, step = _extend_point(task, args)
+    return {
+        "task_id": task_id,
+        "epoch": epoch,
+        "step": step,
+        "epochs": int(args.get("epochs") or 0),
+        "max_steps": int(args.get("max_steps") or 0),
+        "learning_rate": args.get("learning_rate"),
+        "lr_scheduler": args.get("lr_scheduler") or "none",
+        "optimizer_type": args.get("optimizer_type"),
+        "output_name": args.get("output_name"),
+        "extended": bool(args.get("extend_constant_lr")),
+    }
+
+
+@router.post("/api/queue/{task_id}/extend")
+def extend_task(task_id: int, body: ExtendTaskBody) -> dict[str, Any]:
+    """Continue a train task from its recovery point at a constant LR, in the same task.
+
+    Everything the run had stays as it was: the optimizer state (moments, step counts),
+    EMA, timestep sampler, loss history, the monitor curve, samples, outputs and the log
+    all continue in this task. What changes, in the args snapshot next to the recovery
+    point (the file a resume rebuilds args from):
+      - learning_rate = the chosen value, lr_scheduler = none (constant, no warmup),
+        adaptive_lr off (it would move the rate itself)
+      - extend_constant_lr = true: after loading the state the trainer puts this
+        learning rate into the optimizer (the state would bring back the stored one)
+      - epochs / max_steps: the new stopping point, counted from the recovery point
+    The snapshot is rewritten at every recovery point of the extended run, so a pause,
+    crash restart or a later Extend keeps these settings; extending again just sets a
+    new stopping point and LR.
+
+    A done run's final LoRA is kept as <name>_step<N>.safetensors before the extended
+    run overwrites <name>.safetensors at its end.
+    """
+    import math
+    import shutil
+
+    corrected_version: Optional[dict[str, Any]] = None
+    with db.connection_for() as conn:
+        task, state, snapshot = _load_extendable(conn, task_id)
+        if task.get("version_id"):
+            other = conn.execute(
+                "SELECT id FROM tasks WHERE version_id = ? AND id != ? "
+                "AND status IN ('pending', 'running', 'paused', 'scheduled') "
+                "AND COALESCE(task_type, 'train') = 'train' LIMIT 1",
+                (task["version_id"], task_id),
+            ).fetchone()
+            if other:
+                raise ConflictError(
+                    "Another training task of this version is still in the queue",
+                    code="task.extend_version_busy", details={"task_id": other[0]},
+                )
+        data = _read_snapshot(snapshot)
+        args = data["args"]
+        epoch, step = _extend_point(task, args)
+        if body.mode == "epochs":
+            new_epochs, new_max_steps = epoch + body.amount, 0
+        else:
+            # The loop stops at max_steps; epochs only has to be high enough not to
+            # stop first. step // (epoch + 1) never overestimates the steps per epoch
+            # (the point may sit mid-epoch), so this many epochs always suffice.
+            per_epoch = max(1, step // (epoch + 1))
+            new_max_steps = step + body.amount
+            new_epochs = epoch + math.ceil(body.amount / per_epoch) + 1
+        args.update(
+            learning_rate=float(body.learning_rate),
+            lr_scheduler="none",
+            adaptive_lr=False,
+            extend_constant_lr=True,
+            epochs=int(new_epochs),
+            max_steps=int(new_max_steps),
+        )
+
+        if task["status"] == "done" and args.get("output_dir") and args.get("output_name"):
+            out = Path(str(args["output_dir"]))
+            final = out / f"{args['output_name']}.safetensors"
+            keep = out / f"{args['output_name']}_step{step}.safetensors"
+            if final.exists() and not keep.exists():
+                shutil.copy2(final, keep)
+
+        _write_snapshot(snapshot, data)
+        db.update_task(
+            conn, task_id,
+            status="pending",
+            started_at=None,
+            finished_at=None,
+            exit_code=None,
+            error_msg=None,
+            auto_restart_streak=0,
+            paused_state_path=str(state),
+            paused_config_path=str(snapshot),
+            paused_step=step,
+        )
+        if task.get("version_id"):
+            from ....services.projects import versions as _versions
+            v, was_corrected = _versions.reconcile_version_status(conn, int(task["version_id"]))
+            if was_corrected and v:
+                corrected_version = v
+
+    what = f"{body.amount} epoch(s)" if body.mode == "epochs" else f"{body.amount} step(s)"
+    try:
+        log = task_dir(task_id) / "run.log"
+        if log.parent.exists():
+            with open(log, "ab") as fp:
+                fp.write(
+                    f"\n[extend] continuing from step {step} for {what} more "
+                    f"at a constant learning rate {body.learning_rate:g}\n".encode("utf-8")
+                )
+    except OSError:
+        pass
+
+    bus.publish({"type": "task_state_changed", "task_id": task_id, "status": "pending"})
+    if corrected_version is not None:
+        from ....services.projects import versions as _versions
+        bus.publish({
+            "type": "version_state_changed",
+            "project_id": corrected_version["project_id"],
+            "version_id": corrected_version["id"],
+            "status": _versions.get_status(corrected_version),
+            "phase": _versions.get_phase(corrected_version),
+        })
+    return {
+        "task_id": task_id, "status": "pending", "from_step": step,
+        "epochs": new_epochs, "max_steps": new_max_steps,
+    }
 
 
 @router.post("/api/queue/{task_id}/retry")

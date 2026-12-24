@@ -23,11 +23,11 @@ def _meta(group: str, control: str = "auto", **extra: Any) -> dict[str, Any]:
 # (prevents them drifting apart as duplicated mirrors).
 FAMILY_CAPABILITIES: dict[str, frozenset] = {
     "anima": frozenset({
-        "navit", "sra", "leap", "compile_blocks",
+        "navit", "sra", "leap", "compile_blocks", "partial_checkpoint",
         "caption_tag_ops", "online_text", "masked_loss", "block_swap",
     }),
-    "krea2": frozenset({"masked_loss", "text_cache", "block_swap"}),
-    "moss_image": frozenset({"masked_loss", "text_cache", "block_swap", "navit"}),
+    "krea2": frozenset({"masked_loss", "text_cache", "block_swap", "compile_blocks"}),
+    "moss_image": frozenset({"masked_loss", "text_cache", "block_swap", "navit", "compile_blocks"}),
 }
 
 # Single source of truth for family default overlays (ModelSpec.config_defaults
@@ -112,6 +112,7 @@ LEGACY_SAMPLING_FAMILIES: frozenset = frozenset({"anima"})
 TIMESTEP_SAMPLING_OPTION_FAMILIES: dict[str, tuple[str, ...]] = {
     "moss_logit_normal": ("moss_image",),
     "moss_truncated_logit_normal": ("moss_image",),
+    "moss_staged": ("moss_image",),
     "krea2_shift": ("krea2",),
 }
 
@@ -163,7 +164,7 @@ FIELD_CAPABILITY_REQUIREMENTS: dict[str, str] = {
 }
 
 
-def cap_gate(capability: str) -> str:
+def cap_gate(capability: str, also: str = "") -> str:
     """Compile a capability bit into a show_when field-comparison expression (expanded at author time, zero new grammar at runtime).
 
     cap_gate("navit") -> "model_family==anima"; when a future 3rd family
@@ -171,11 +172,15 @@ def cap_gate(capability: str) -> str:
     "model_family==anima||model_family==foo" (only FAMILY_CAPABILITIES needs
     to change). Zero changes needed in any of the three show_when evaluators
     (frontend schema.ts / config_prune / YAML preview).
+
+    ``also``: a condition that must hold too. It is repeated in every branch, since the
+    evaluators know no brackets and split on ``||`` first.
     """
     fams = sorted(f for f, caps in FAMILY_CAPABILITIES.items() if capability in caps)
     if not fams:
         raise ValueError(f"No model family supports the capability '{capability}'")
-    return "||".join(f"model_family=={f}" for f in fams)
+    prefix = f"{also}&&" if also else ""
+    return "||".join(f"{prefix}model_family=={f}" for f in fams)
 
 
 def capability_violations(model_family: str, values: dict) -> list[str]:

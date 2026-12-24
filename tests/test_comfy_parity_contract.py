@@ -89,7 +89,7 @@ def test_training_config_sampler_scheduler_are_enums() -> None:
     """Tightened to a Literal so the UI auto-renders a dropdown and invalid values are rejected at the config layer."""
     schema = TrainingConfig.model_json_schema()
     assert set(schema["properties"]["sample_sampler_name"]["enum"]) == {
-        "er_sde", "dpmpp_3m_sde", "euler",
+        "er_sde", "dpmpp_3m_sde", "euler", "dpmpp_sde", "dpmpp_sde_gpu",
     }
     assert set(schema["properties"]["sample_scheduler"]["enum"]) == {
         "simple", "sgm_uniform",

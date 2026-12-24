@@ -1511,6 +1511,9 @@ def _handle_message(msg: dict[str, Any]) -> None:
 
 
 def main() -> int:
+    from training.full_speed import request_full_speed
+
+    request_full_speed()
     _emit_evt("ready")
     logger.info("anima daemon ready, waiting for stdin commands")
     try:

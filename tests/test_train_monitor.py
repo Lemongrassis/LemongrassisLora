@@ -55,6 +55,7 @@ def test_update_monitor_appends_loss_history(tmp_path: Path) -> None:
     train_monitor.set_state_file(target)
     for i in range(5):
         train_monitor.update_monitor(loss=0.5 - 0.01 * i, step=i)
+    train_monitor.flush_state()  # per-step writes are throttled
     data = json.loads(target.read_text(encoding="utf-8"))
     assert len(data["losses"]) == 5
     assert [p["step"] for p in data["losses"]] == list(range(5))

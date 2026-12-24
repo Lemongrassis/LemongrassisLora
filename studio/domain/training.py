@@ -141,7 +141,13 @@ class TrainingConfig(BaseModel):
     moss_timestep_uniform: float = Field(
         0.01, ge=0.0, le=1.0, allow_inf_nan=False,
         description="Official MOSS schedule: share of steps drawn uniformly from the whole grid. 0.01 is the MOSS-Image pre-training value.",
-        json_schema_extra=_meta("timestep_sampling", show_when="timestep_sampling==moss_truncated_logit_normal", advanced=True),
+        json_schema_extra=_meta("timestep_sampling", show_when="timestep_sampling==moss_truncated_logit_normal||timestep_sampling==moss_staged", advanced=True),
+    )
+    moss_stage_shares: list[float] = Field(
+        default_factory=lambda: [0.45, 0.215, 0.215, 0.12],
+        description="MOSS staged schedule: share of the run spent in each of the 4 stages of the MOSS-Image pre-training. "
+                    "Stage 1 mixes noise levels the widest, stages 2 and 3 lean toward high noise, stage 4 is the official final distribution",
+        json_schema_extra=_meta("timestep_sampling", show_when="timestep_sampling==moss_staged", advanced=True),
     )
 
     data_dir: str = Field(
@@ -176,6 +182,11 @@ class TrainingConfig(BaseModel):
     bucket_step: Optional[int] = Field(
         None, ge=8, le=256,
         description="ARB bucket width/height granularity (pixels). Leave blank = 64; VAE downsampling alignment usually requires a multiple of 8/16",
+        json_schema_extra=_meta("dataset", advanced=True),
+    )
+    bucket_no_upscale: bool = Field(
+        False,
+        description="Never enlarge images: one smaller than a resolution tier goes into a smaller bucket, and tiers that would repeat the same size are skipped for it",
         json_schema_extra=_meta("dataset", advanced=True),
     )
     reg_data_dir: Optional[str] = Field(
@@ -277,6 +288,22 @@ class TrainingConfig(BaseModel):
         0.05, ge=0.0, le=1.0,
         description="MOSS caption variations: share of the other tags dropped from each version. At least 3 tags always remain",
         json_schema_extra=_meta("caption", show_when="model_family==moss_image&&moss_caption_variations!=0"),
+    )
+    moss_caption_variation_mode: Literal["cycle", "kohakumoss", "types"] = Field(
+        "cycle",
+        description="MOSS caption variations: how versions are built and picked. cycle: only the tag list before the first period varies, "
+                    "the given share of tags is dropped (at least 3 remain), and each image walks through all its versions in turn. "
+                    "kohakumoss: as KohakuMoss's tags template — the whole caption is a comma list, every tag after the kept ones drops "
+                    "on its own with the dropout chance, underscores become spaces, and every visit picks a version at random. "
+                    "types: each version is one kind of caption drawn by moss_caption_type_weights: only the tags, or only the long, medium or short text; "
+                    "with 1 variation an image keeps its kind for the whole training. Tags aren't shuffled or dropped",
+        json_schema_extra=_meta("caption", show_when="model_family==moss_image&&moss_caption_variations!=0", advanced=True),
+    )
+    moss_caption_type_weights: list[float] = Field(
+        default_factory=lambda: [20, 40, 20, 20],
+        description="Caption types: weights of tags, long, medium and short text, in this order. The tags and the long text are the caption itself "
+                    "(before and after the first period); the medium and short texts go below it in the .txt, under the lines [medium] and [short]",
+        json_schema_extra=_meta("caption", show_when="model_family==moss_image&&moss_caption_variations!=0&&moss_caption_variation_mode==types", advanced=True),
     )
     caption_comfy_encoding: bool = Field(
         True,
@@ -406,6 +433,21 @@ class TrainingConfig(BaseModel):
                     "downscale=proportionally downscale to fit (default, never OOMs or overflows the token budget); fail=error out, requiring a larger budget or cropping the dataset",
         json_schema_extra=_meta("system", show_when="navit_native_resolution==true", advanced=True),
     )
+    navit_native_target_area: int = Field(
+        0, ge=0, le=16_777_216,
+        description="Native sizing: largest image area in pixels, as KohakuMoss's resize planner (TARGET_AREA, UPSCALE never). "
+                    "Larger images are scaled down to it keeping their aspect, smaller ones stay native; sides floor to 16px and "
+                    "the aspect is clamped to the aspect ratio limit by a centred crop. 0 = off (native size, only the token budget limits it)",
+        json_schema_extra=_meta("system", show_when="navit_native_resolution==true&&model_family==moss_image", advanced=True),
+    )
+    navit_loss_reduction: Literal["image", "token"] = Field(
+        "image",
+        description="How the loss of a pack is averaged. image: mean per image, then across images (each image counts the same); "
+                    "token: one mean over every image token of the pack, as KohakuMoss does, so a larger image counts in proportion to its size",
+        json_schema_extra=_meta("system", show_when="navit_packing==true&&model_family==moss_image", advanced=True,
+                                disable_when="model_family!=moss_image", disable_value="image",
+                                disable_hint="Token-weighted loss is implemented for MOSS packing"),
+    )
     cache_encode_tiled: bool = Field(
         False,
         description="Tiled cache encoding: for oversized images, VAE-encode in tiles by tile_px and blend the latents with feathering (peak VRAM scales with per-tile pixel count)",
@@ -503,6 +545,11 @@ class TrainingConfig(BaseModel):
         description="How the DoRA rescale is computed in training. lycoris: LyCORIS formula in the adapter's precision; comfyui_bf16: the ComfyUI formula in BF16 (its eps and rounding), so samples during training match ComfyUI generation",
         json_schema_extra=_meta("lora", advanced=True, show_when="lora_dora==true"),
     )
+    lora_exclude_blocks: list[int] = Field(
+        default_factory=list,
+        description="Anima: DiT block numbers the LoRA leaves untouched (comma-separated). For anima 2.9B, the 12 blocks inserted on top of 2B are 2, 5, 8, 11, 14, 17, 21, 24, 27, 30, 33, 36",
+        json_schema_extra=_meta("lora", advanced=True, show_when="model_family==anima"),
+    )
     lora_train_adaln: bool = Field(
         False,
         description="Also adapt Anima's adaLN modulation layers (shift/scale/gate from the timestep, 168 layers). They carry the tone and contrast of a style",
@@ -518,9 +565,9 @@ class TrainingConfig(BaseModel):
         description="Train the LoRA weights in FP32 instead of the model's precision. BF16 rounds away updates smaller than its step, so learning slows down, especially late in training when the LR falls. The model and the saved file stay in BF16. The same LR acts stronger, and rank 32 needs about 0.3-0.5 GB more VRAM",
         json_schema_extra=_meta(
             "lora",
-            show_when="model_family==moss_image||model_family==anima",
-            disable_when="model_family==krea2||lora_type==ortho||lora_type==tlora||use_riemannian==true",
-            disable_hint="Available for MOSS and Anima with LoRA, LoKr and LoHa; OrthoLoRA, T-LoRA and Riemannian use their own weight handling",
+            show_when="model_family==moss_image||model_family==anima||model_family==krea2",
+            disable_when="lora_type==ortho||lora_type==tlora||use_riemannian==true",
+            disable_hint="Available for MOSS, Anima and Krea2 with LoRA, LoKr and LoHa; OrthoLoRA, T-LoRA and Riemannian use their own weight handling",
         ),
     )
     use_stochastic_rounding: bool = Field(
@@ -623,18 +670,20 @@ class TrainingConfig(BaseModel):
                                 disable_hint="Low VRAM keeps gradient checkpointing on"),
     )
     grad_checkpoint_partial: bool = Field(
-        False,
-        description="Partial gradient checkpointing: the first blocks keep their activations (no recompute), the rest are checkpointed. "
-                    "Faster than full checkpointing, uses more VRAM; the trained weights are the same",
-        json_schema_extra=_meta("training", show_when="grad_checkpoint==true&&model_family==anima",
+        True,
+        description="Partial gradient checkpointing: as many blocks as fit into the free VRAM keep their activations (no recompute), "
+                    "the rest are checkpointed. Measured during the first steps and adjusted while training. "
+                    "Faster than full checkpointing; the trained weights are the same",
+        json_schema_extra=_meta("training", show_when=cap_gate("partial_checkpoint", also="grad_checkpoint==true"),
                                 disable_when="low_vram==true", disable_value=False,
                                 disable_hint="Low VRAM checkpoints every block"),
     )
     grad_checkpoint_skip_pct: int = Field(
-        25, ge=5, le=95,
-        description="[Partial checkpointing] Share of DiT blocks run without checkpointing, in percent (Anima 2B: 25% = 7 of 28 blocks). "
-                    "Higher = faster and more VRAM. Blocks offloaded to RAM by Transformer Layer Offloading always stay checkpointed",
-        json_schema_extra=_meta("training", show_when="grad_checkpoint==true&&grad_checkpoint_partial==true&&model_family==anima"),
+        100, ge=5, le=100,
+        description="[Partial checkpointing] Upper limit for the blocks run without checkpointing, in percent of all DiT blocks. "
+                    "100 = as many as fit into the free VRAM; lower it to keep VRAM for other programs. "
+                    "Blocks offloaded to RAM by Transformer Layer Offloading always stay checkpointed",
+        json_schema_extra=_meta("training", show_when=cap_gate("partial_checkpoint", also="grad_checkpoint==true&&grad_checkpoint_partial==true"), advanced=True),
     )
     grad_accum: int = Field(
         4, ge=1,
@@ -1180,6 +1229,7 @@ class TrainingConfig(BaseModel):
     timestep_sampling: Literal[
         "moss_logit_normal",
         "moss_truncated_logit_normal",
+        "moss_staged",
         "logit_normal",
         "uniform",
         "logit_normal_low",
@@ -1212,7 +1262,7 @@ class TrainingConfig(BaseModel):
             # style_friendly's shift is fully determined by style_snr_mean;
             # stacking both would double-shift
             # krea2_shift builds its own shift from each image's token count
-            show_when="timestep_sampling!=uniform&&timestep_sampling!=style_friendly&&timestep_sampling!=dual_peak&&timestep_sampling!=moss_logit_normal&&timestep_sampling!=moss_truncated_logit_normal&&timestep_sampling!=krea2_shift",
+            show_when="timestep_sampling!=uniform&&timestep_sampling!=style_friendly&&timestep_sampling!=dual_peak&&timestep_sampling!=moss_logit_normal&&timestep_sampling!=moss_truncated_logit_normal&&timestep_sampling!=moss_staged&&timestep_sampling!=krea2_shift",
             alt_description="When InfoNoise is on, acts as the warmup-phase baseline shift — the adaptive CDF takes over for the main phase; when Leap is enabled, the leap path always uses U(0,1), and this field only applies to the (1-leap_ratio) fraction of standard steps",
             alt_description_when="infonoise_enabled==true||leap_enabled==true",
             advanced=True,
@@ -1232,7 +1282,7 @@ class TrainingConfig(BaseModel):
         description="Fraction of samples routed to the biased end under mixed_* modes: 0 = fully uniform; typical range 0.15-0.30",
         json_schema_extra=_meta(
             "timestep_sampling",
-            show_when="timestep_sampling!=uniform&&timestep_sampling!=dual_peak&&timestep_sampling!=moss_logit_normal&&timestep_sampling!=moss_truncated_logit_normal&&timestep_sampling!=krea2_shift",
+            show_when="timestep_sampling!=uniform&&timestep_sampling!=dual_peak&&timestep_sampling!=moss_logit_normal&&timestep_sampling!=moss_truncated_logit_normal&&timestep_sampling!=moss_staged&&timestep_sampling!=krea2_shift",
             alt_description="With InfoNoise on + a mixed_* baseline, this is the warmup-phase mix ratio — the adaptive CDF takes over for the main phase; when Leap is enabled, the leap path always uses U(0,1), and this field only applies to the (1-leap_ratio) fraction of standard steps",
             alt_description_when="infonoise_enabled==true||leap_enabled==true",
             advanced=True,
@@ -1244,7 +1294,7 @@ class TrainingConfig(BaseModel):
         json_schema_extra=_meta(
             "timestep_sampling",
             # the official MOSS schedule is defined unshifted (its sampler ignores this field)
-            show_when="timestep_sampling!=krea2_shift&&timestep_sampling!=moss_truncated_logit_normal",
+            show_when="timestep_sampling!=krea2_shift&&timestep_sampling!=moss_truncated_logit_normal&&timestep_sampling!=moss_staged",
             alt_description="Only takes effect during InfoNoise's warmup period — the adaptive CDF takes over for the main phase; when Leap is enabled, the leap path always uses U(0,1), and this field only applies to the (1-leap_ratio) fraction of standard steps",
             alt_description_when="infonoise_enabled==true||leap_enabled==true",
             advanced=True,
@@ -1787,6 +1837,17 @@ class TrainingConfig(BaseModel):
             disable_hint="NaViT packing already forces xformers varlen (required for block-diagonal packing; install xformers)",
         ),
     )
+    compile_blocks: bool = Field(
+        True,
+        description="Compile the transformer blocks (torch.compile). The first steps are slow while the code is being built "
+                    "(a minute or two), later steps are faster. The computation stays the same. Runs too short to win the time back "
+                    "skip it. Attention runs through PyTorch SDPA; preview images are not compiled",
+        json_schema_extra=_meta(
+            "system", show_when=cap_gate("compile_blocks"),
+            disable_when="navit_packing==true", disable_value=False,
+            disable_hint="NaViT packs differ on every step, so each one would compile again",
+        ),
+    )
     num_workers: int = Field(
         0, ge=0,
         description="Number of parallel data-loading threads; higher = faster loading but more RAM use. Must be 0 on Windows",
@@ -1838,6 +1899,10 @@ class TrainingConfig(BaseModel):
             raise ValueError("MOSS Transformer Layer Offloading requires gradient checkpointing")
         if self.bucket_step and self.bucket_step % 16:
             raise ValueError("MOSS bucket_step must be a multiple of 16")
+        for name in ("moss_stage_shares", "moss_caption_type_weights"):
+            values = getattr(self, name)
+            if len(values) != 4 or min(values) < 0 or sum(values) <= 0:
+                raise ValueError(f"{name} needs 4 non-negative numbers with a positive sum")
         if self.cache_encode_tiled and (self.cache_encode_tile_px % 16 or self.cache_encode_tile_overlap % 16):
             raise ValueError("MOSS VAE tiles and overlap must be multiples of 16 pixels")
         if self.transformer_quantization == "convrot_int8" and (self.lora_dora or self.lora_type == "ortho"):
@@ -2140,6 +2205,12 @@ class TrainingConfig(BaseModel):
         description="Save full training state every N steps (for resuming, 0=disabled)",
         json_schema_extra=_meta("output"),
     )
+    save_state_keep_last: int = Field(
+        0, ge=0,
+        description="How many of these saved training states to keep per run; older ones are deleted as new ones are written "
+                    "(0 = keep all). One state takes about 0.5-1.7 GB. The automatic recovery point isn't affected",
+        json_schema_extra=_meta("output", show_when="save_state_every_epochs!=0||save_state_every_steps!=0"),
+    )
     auto_state_every_minutes: int = Field(
         30, ge=0,
         description=(
@@ -2172,6 +2243,15 @@ class TrainingConfig(BaseModel):
         None,
         description="Resume from a saved training state (full checkpoint resume)",
         json_schema_extra=_meta("output", "path"),
+    )
+    extend_constant_lr: bool = Field(
+        False,
+        description=(
+            "Extended run (queue Extend action): on resume the optimizer state is kept "
+            "as is, only its learning rate is set to this config's learning_rate "
+            "(constant, no scheduler)"
+        ),
+        json_schema_extra=_meta("output", hidden=True),
     )
 
     # -------------------------------------------------------------------- Sampling

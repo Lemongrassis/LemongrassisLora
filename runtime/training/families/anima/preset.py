@@ -14,7 +14,7 @@ After LycorisNetwork.apply_preset(ANIMA_PRESET), when injected into the Anima Di
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 ANIMA_PRESET: dict[str, Any] = {
     "enable_conv": False,                    # The Anima DiT backbone + TE + LLM Adapter are all nn.Linear
@@ -41,12 +41,19 @@ ANIMA_PRESET: dict[str, Any] = {
 ANIMA_ADALN_TARGETS: list[str] = ["*adaln_modulation_*.1", "*adaln_modulation_*.2"]
 
 
-def anima_preset(*, train_adaln: bool = False) -> dict[str, Any]:
-    """ANIMA_PRESET, optionally extended with the adaLN modulation targets."""
-    if not train_adaln:
+def anima_preset(*, train_adaln: bool = False, exclude_blocks: Iterable[int] = ()) -> dict[str, Any]:
+    """ANIMA_PRESET, optionally extended with the adaLN modulation targets and
+    with whole DiT blocks left out (lora_exclude_blocks)."""
+    blocks = sorted({int(b) for b in exclude_blocks})
+    if not train_adaln and not blocks:
         return ANIMA_PRESET
     preset = dict(ANIMA_PRESET)
-    preset["target_name"] = [*ANIMA_PRESET["target_name"], *ANIMA_ADALN_TARGETS]
+    if train_adaln:
+        preset["target_name"] = [*ANIMA_PRESET["target_name"], *ANIMA_ADALN_TARGETS]
+    if blocks:
+        # named_modules() is flat, so each block needs a wildcard over its children.
+        preset["exclude_name"] = [*ANIMA_PRESET["exclude_name"],
+                                  *(p for b in blocks for p in (f"blocks.{b}.*", f"*.blocks.{b}.*"))]
     return preset
 
 

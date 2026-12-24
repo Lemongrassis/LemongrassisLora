@@ -367,7 +367,7 @@ export interface CLTaggerConfig {
 }
 
 /** PR-S2 -- PyTorch install status + driver detection + recommended cu tag. */
-export type TorchCuTag = 'cu128' | 'cu126' | 'cu124' | 'cu118' | 'cpu'
+export type TorchCuTag = 'cu132' | 'cu128' | 'cu126' | 'cu124' | 'cu118' | 'cpu'
 export interface TorchStatus {
   installed: boolean
   version: string | null              // "2.5.0+cu128"
@@ -1915,6 +1915,19 @@ export const TERMINAL_TASK_STATUSES: ReadonlyArray<TaskStatus> = [
   'done', 'failed', 'canceled',
 ]
 
+export interface ExtendInfo {
+  task_id: number
+  epoch: number
+  step: number
+  epochs: number
+  max_steps: number
+  learning_rate: number | null
+  lr_scheduler: string
+  optimizer_type: string | null
+  output_name: string | null
+  extended: boolean
+}
+
 export interface Task {
   id: number
   name: string
@@ -1970,6 +1983,9 @@ export interface Task {
   /** ADR 0006 Addendum 2 -- is_resumable signal: status in paused/failed/canceled
    *  and the resume-point file exists on disk. Tells the UI whether to show the "resume training" button. */
   is_resumable?: boolean
+  /** Train task (done/paused/failed/canceled) whose recovery point + args snapshot exist:
+   *  shows the "Extend training" action. */
+  is_extendable?: boolean
   /** _v20 -- user-written task note (written via right-click on the queue page / edited on the detail page). Empty = null. */
   note?: string | null
   /** _v23 -- times the supervisor restarted this task after a crash (total). */
@@ -2290,6 +2306,19 @@ export interface StudioDataInfo {
 
 /** Migration status snapshot (used when reopening the modal / as a fallback for missed SSE events; live progress
  *  goes through the `studio_data_migrate_progress` / `_done` events). */
+export type DiskKind = 'loras' | 'states' | 'images' | 'caches' | 'thumbs' | 'other'
+export type DiskCleanupKey = 'old_states' | 'finished' | 'caches' | 'thumbs' | 'pip'
+
+/** GET /api/disk-usage */
+export interface DiskUsage {
+  path: string
+  total_bytes: number
+  disk_free: number
+  disk_total: number
+  kinds: { key: DiskKind; bytes: number }[]
+  groups: { key: DiskCleanupKey; bytes: number; files: number }[]
+}
+
 export interface StudioDataMigrateStatus {
   state: 'idle' | 'running' | 'done' | 'error'
   target: string
@@ -3355,6 +3384,16 @@ export const api = {
       `/api/queue/${id}/resume`,
       { method: 'POST' },
     ),
+  /** Extend dialog data: the recovery point the extension continues from + current LR. */
+  getExtendInfo: (id: number) =>
+    req<ExtendInfo>(`/api/queue/${id}/extend`),
+  /** Continue a train task in place from its recovery point for N more epochs / steps
+   *  at a constant learning rate (optimizer state kept). */
+  extendTask: (id: number, body: { mode: 'epochs' | 'steps'; amount: number; learning_rate: number }) =>
+    req<{ task_id: number; status: string; from_step: number; epochs: number; max_steps: number }>(
+      `/api/queue/${id}/extend`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   /** ADR 0006 PR-2 -- query the queue's hold state + the pending count waiting to resume scheduling. */
   getQueueHold: () => req<QueueHoldState>('/api/queue/hold'),
   /** Hold the queue: the dispatcher stops pulling new tasks; already-running ones are unaffected. */
@@ -3588,6 +3627,14 @@ export const api = {
     const qs = path ? `?path=${encodeURIComponent(path)}` : ''
     return req<BrowseResult>(`/api/browse${qs}`)
   },
+
+  // Disk space: sizes by kind + what each cleanup group would free. Cleaning deletes permanently.
+  getDiskUsage: () => req<DiskUsage>('/api/disk-usage'),
+  cleanDisk: (groups: DiskCleanupKey[]) =>
+    req<{ freed_bytes: number; deleted: number; failed: number }>('/api/disk-usage/clean', {
+      method: 'POST',
+      body: JSON.stringify({ groups }),
+    }),
 
   // studio_data storage location -------------------------------------------------
   // withScan=true includes a full scan, can take seconds on a large directory -- the caller should show a loading state.

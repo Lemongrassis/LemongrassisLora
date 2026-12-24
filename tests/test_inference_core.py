@@ -26,6 +26,11 @@ def _patched_adapter(factory: object) -> Iterator[None]:
         yield
 
 
+def _plain_model() -> MagicMock:
+    """A full-precision base: a bare MagicMock answers yes to every quantization flag."""
+    return MagicMock(is_convrot_int8=False, is_qfloat8=False, lora_bypass_only=False)
+
+
 def _write_lora_safetensors(
     path: Path,
     *,
@@ -160,7 +165,7 @@ def test_apply_loras_propagates_dora_and_rs_lora(tmp_path: Path) -> None:
         created.append(m)
         return m
 
-    model = MagicMock()
+    model = _plain_model()
     with _patched_adapter(_fake_adapter):
         apply_loras(model, [LoRASpec(path=str(p), scale=1.0)], device="cpu", dtype=torch.float32)
 
@@ -185,7 +190,7 @@ def test_apply_loras_each_lora_injects_separately(tmp_path: Path) -> None:
         created.append(m)
         return m
 
-    model = MagicMock()
+    model = _plain_model()
 
     with _patched_adapter(_fake_adapter):
         adapters = apply_loras(
@@ -235,7 +240,7 @@ def test_apply_loras_uses_fp32_for_lora_and_loha_algos(tmp_path: Path, algo: str
         created.append(m)
         return m
 
-    model = MagicMock()
+    model = _plain_model()
     with _patched_adapter(_fake_adapter):
         apply_loras(model, [LoRASpec(path=str(p), scale=1.0)], device="cpu", dtype=torch.float32)
 
@@ -257,7 +262,7 @@ def test_apply_loras_skips_missing_path(tmp_path: Path) -> None:
         m.load_state_dict.return_value = MagicMock(missing_keys=[], unexpected_keys=[])
         return m
 
-    model = MagicMock()
+    model = _plain_model()
     with _patched_adapter(_fake_adapter):
         adapters = apply_loras(
             model,
@@ -270,7 +275,7 @@ def test_apply_loras_skips_missing_path(tmp_path: Path) -> None:
 
 
 def test_apply_loras_empty_specs() -> None:
-    model = MagicMock()
+    model = _plain_model()
     assert apply_loras(model, [], device="cpu", dtype=torch.float32) == []
 
 
@@ -299,7 +304,7 @@ def test_model_cache_hot_reloads_same_topology_lora_ckpt(tmp_path: Path) -> None
     from runtime.anima_daemon import ModelCache
 
     cache = ModelCache()
-    cache.model = MagicMock()
+    cache.model = _plain_model()
     cache.device = "cpu"
     cache.dtype = torch.bfloat16
 
@@ -383,7 +388,7 @@ def test_model_cache_reinjects_when_lora_topology_changes(tmp_path: Path) -> Non
     from runtime.anima_daemon import ModelCache
 
     cache = ModelCache()
-    cache.model = MagicMock()
+    cache.model = _plain_model()
     cache.device = "cpu"
     cache.dtype = torch.float32
 

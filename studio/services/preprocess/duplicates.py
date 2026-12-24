@@ -11,6 +11,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from statistics import mean, median
 from typing import Any, Callable, Literal
@@ -31,10 +32,15 @@ except Exception as exc:  # noqa: BLE001
 else:
     _IMAGEHASH_IMPORT_ERROR = None
 
-try:
-    from scipy import signal as scipy_signal
-except Exception:  # pragma: no cover - scipy is a declared dependency; fallback keeps imports robust
-    scipy_signal = None
+
+@cache
+def _scipy_signal() -> Any:
+    """scipy.signal, loaded with the first duplicate search: at startup it cost a third of the server's start."""
+    try:
+        from scipy import signal
+    except Exception:  # pragma: no cover - scipy is a declared dependency; fallback keeps the search robust
+        return None
+    return signal
 
 
 RESAMPLE_FILTER = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
@@ -960,7 +966,7 @@ def window_sum_from_integral(integral: np.ndarray, width: int, height: int) -> n
 
 
 def sliding_normalized_correlation(source: np.ndarray, target: np.ndarray) -> tuple[float, tuple[int, int]]:
-    if scipy_signal is None:
+    if _scipy_signal() is None:
         return 0.0, (0, 0)
     if source.ndim != 2 or target.ndim != 2 or source.size == 0 or target.size == 0:
         return 0.0, (0, 0)
@@ -981,7 +987,7 @@ def sliding_normalized_correlation(source: np.ndarray, target: np.ndarray) -> tu
     source_sq_integral = integral_image(source_float * source_float)
     window_sum = window_sum_from_integral(source_integral, target_width, target_height)
     window_sum_sq = window_sum_from_integral(source_sq_integral, target_width, target_height)
-    numerator = scipy_signal.fftconvolve(source_float, target_centered[::-1, ::-1], mode="valid")
+    numerator = _scipy_signal().fftconvolve(source_float, target_centered[::-1, ::-1], mode="valid")
     variance = np.maximum(window_sum_sq - (window_sum * window_sum / window_area), 0.0)
     denom = np.sqrt(variance) * target_norm
     scores = np.divide(numerator, denom, out=np.zeros_like(numerator, dtype=np.float32), where=denom > 1e-6)
@@ -1117,7 +1123,7 @@ def crop_window_score_fast(
     crop_height, crop_width = crop_gray.shape
     if source_width <= 0 or source_height <= 0 or crop_width <= 0 or crop_height <= 0:
         return 0.0, (0, 0, 0, 0), 0.0
-    if scipy_signal is None:
+    if _scipy_signal() is None:
         return crop_window_score(source_gray, source_edges, crop_gray, crop_edges)
 
     crop_aspect = crop_width / max(1, crop_height)

@@ -12,6 +12,8 @@ import { SettingsDrawerProvider } from './lib/SettingsDrawer'
 import { initTheme } from './lib/theme'
 import { installSoundFeedback } from './lib/sound'
 import SelectHost from './components/ds/SelectHost'
+import '@fontsource-variable/geist'
+import '@fontsource-variable/geist-mono'
 import './i18n'
 import './index.css'
 
