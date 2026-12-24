@@ -457,6 +457,26 @@ if HAS_TRITON:
         c_mask = (offs_am[:, None] < m) & (offs_bn[None, :] < n)
         tl.store(c_ptrs, c, mask=c_mask)
 
+    #: (kernel, layer shape, size class, dtypes) -> the launch settings autotuning picked
+    _TUNED: dict = {}
+
+    def _launch(kernel, grid, **args):
+        """Run an autotuned kernel, tuning once per layer shape and size class instead of per length.
+
+        Triton tunes again for every new ``m``, and ``m`` is the token count: image size plus
+        caption length, a new number for almost every training image. Trying the settings out
+        took about five seconds each time, as long as the whole Krea 2 step. The best settings
+        don't depend on whether there are 4100 or 4300 rows, and they never change the result
+        (the accumulation is in int32).
+        """
+        key = (kernel, args["n"], args["k"], min(int(args["m"]).bit_length(), 11), args["c_ptr"].dtype, args["has_bias"])
+        config = _TUNED.get(key)
+        if config is None:
+            kernel[grid](**args)
+            _TUNED[key] = kernel.best_config
+        else:
+            kernel.fn[grid](**args, **config.all_kwargs())
+
     def int8_linear(
         x: torch.Tensor,
         weight: torch.Tensor,
@@ -514,7 +534,8 @@ if HAS_TRITON:
             return (triton.cdiv(m, meta["block_m"]) * triton.cdiv(n, meta["block_n"]),)
 
         if is_per_channel:
-            _int8_matmul_dequant_per_row_kernel[grid](
+            _launch(
+                _int8_matmul_dequant_per_row_kernel, grid,
                 a_ptr=x_int8,
                 b_ptr=weight,
                 c_ptr=output,
@@ -533,7 +554,8 @@ if HAS_TRITON:
                 has_bias=has_bias,
             )
         else:
-            _int8_matmul_dequant_kernel[grid](
+            _launch(
+                _int8_matmul_dequant_kernel, grid,
                 a_ptr=x_int8,
                 b_ptr=weight,
                 c_ptr=output,

@@ -43,10 +43,16 @@ logger = logging.getLogger(__name__)
 def _periodic_samples(ctx, tag: str, label: str, wandb_key: str) -> None:
     """One periodic preview: the next prompt in rotation, saved as ``{tag}.png``.
 
+    Previews by step and by epoch can fall on the same step; the weights are the
+    same, so the second one is skipped.
+
     Edit training previews redo fixed examples (input image + its text); one of
     them per sample would show each example only every third time, so all of
     them are drawn every time, as ``{tag}_{i}.png``.
     """
+    if ctx.last_sampled_step == ctx.global_step:
+        return
+    ctx.last_sampled_step = ctx.global_step
     if bool(getattr(ctx.args, "edit_mode", False)) and ctx.sample_refs:
         jobs = []
         for index, (prompt, refs) in enumerate(zip(ctx.sample_prompts, ctx.sample_refs)):
@@ -248,6 +254,26 @@ def _sample_timesteps(timestep_sampler, bs: int, device, latents) -> torch.Tenso
     return timestep_sampler.sample(bs, device)
 
 
+def _grads_are_finite(params) -> bool:
+    """True when no gradient holds NaN / Inf.
+
+    One GPU round trip for the whole adapter: checking tensor by tensor waits for the GPU once
+    per tensor, and an adapter has hundreds of them (noticeable under Windows' WDDM).
+    """
+    groups: dict[tuple, list[torch.Tensor]] = {}
+    for p in params:
+        if p.grad is not None:
+            groups.setdefault((p.grad.device, p.grad.dtype), []).append(p.grad)
+    for grads in groups.values():
+        # The L1 norm carries any NaN / Inf of its tensor into the sum
+        total = torch.stack([n.float() for n in torch._foreach_norm(grads, 1)]).sum()
+        if not torch.isfinite(total):
+            # The sum itself may have overflowed on huge but finite values: look at the tensors
+            if not all(bool(torch.isfinite(g).all()) for g in grads):
+                return False
+    return True
+
+
 def _cuda_reserved_gb(device) -> float | None:
     """The torch allocator's reserved amount on device (GB); returns None for a non-CUDA device."""
     try:
@@ -389,6 +415,10 @@ def run(ctx: TrainingContext) -> None:
         ctx.current_epoch = epoch
         epoch_loss_sum = 0.0
         epoch_step_count = 0
+        # Loss of the running accumulation group (what the chart shows is its mean, not
+        # whatever the last micro-batch happened to draw)
+        group_loss = group_denoise = None
+        group_count = 0
         epoch_raw_sum = 0.0   # unweighted MSE of the main-set samples (adaptive LR)
         epoch_raw_count = 0
         if ctx.use_cached and hasattr(ctx.dataloader, "batch_sampler") and hasattr(ctx.dataloader.batch_sampler, "set_epoch"):
@@ -617,6 +647,9 @@ def run(ctx: TrainingContext) -> None:
                     if _lw is not None:
                         _piw = _lw if _piw is None else _piw * _lw
                     _no, _pi, _pd = noise_params_from_args(args)
+                    _navit_extra = {}
+                    if getattr(args, "navit_loss_reduction", "image") == "token":
+                        _navit_extra["loss_reduction"] = "token"
                     loss, pred, _navit_info = ctx.family.navit_forward_and_loss(
                         ctx.model, navit_latents, t, cross,
                         ctx.loss_fn,
@@ -625,6 +658,7 @@ def run(ctx: TrainingContext) -> None:
                         pyramid_discount=_pd,
                         use_checkpoint=bool(args.grad_checkpoint),
                         per_image_weights=_piw,
+                        **_navit_extra,
                     )
                     denoise_loss_log = loss.detach()
                 elif use_leap_this_step:
@@ -701,10 +735,15 @@ def run(ctx: TrainingContext) -> None:
                     # 3D RoPE tells the frames apart. Only the target frame is supervised.
                     model_in = noisy if control_latents is None else torch.cat(
                         [noisy, control_latents.to(noisy.dtype)], dim=2)
+                    if ctx.checkpoint_fit is not None:
+                        ctx.checkpoint_fit.before_forward(
+                            model_in.shape[0] * model_in.shape[2] * model_in.shape[-2] * model_in.shape[-1])
                     pred = ctx.family.forward_train(
                         ctx.model, model_in, t, cross,
                         use_checkpoint=args.grad_checkpoint,
                     )
+                    if ctx.checkpoint_fit is not None:
+                        ctx.checkpoint_fit.after_forward()
                     if control_latents is not None:
                         pred = pred[:, :, :noisy.shape[2]]
                     # masked loss (B2): the dataset has already downsampled
@@ -859,6 +898,7 @@ def run(ctx: TrainingContext) -> None:
             if not torch.isfinite(loss):
                 logger.warning(f"step {ctx.global_step} micro-batch {batch_idx}: loss={loss.item():.4g}, skipping")
                 ctx.optimizer.zero_grad()
+                group_loss, group_denoise, group_count = None, None, 0
                 continue
 
             # Backward pass. An incomplete tail group (len % grad_accum)
@@ -867,21 +907,26 @@ def run(ctx: TrainingContext) -> None:
             # the fix for tail-batch dropping + cross-epoch gradient
             # leakage (see _accumulation_step).
             group_size, is_group_end = _accumulation_step(batch_idx, dl_len, args.grad_accum)
+            _step_loss = loss.detach()
+            _step_denoise = denoise_loss_log if denoise_loss_log is not None else _step_loss
+            group_loss = _step_loss if group_loss is None else group_loss + _step_loss
+            group_denoise = _step_denoise if group_denoise is None else group_denoise + _step_denoise
+            group_count += 1
             loss = loss / group_size
             if ctx.scaler is not None:
                 ctx.scaler.scale(loss).backward()
             else:
                 loss.backward()
+            if ctx.checkpoint_fit is not None:
+                ctx.checkpoint_fit.after_backward()
 
             if is_group_end:
+                shown_loss, shown_denoise = group_loss / group_count, group_denoise / group_count
+                group_loss, group_denoise, group_count = None, None, 0
                 if ctx.scaler is not None:
                     ctx.scaler.unscale_(ctx.optimizer)
                 # NaN gradient detection: skip this update, zero and continue
-                has_nan_grad = any(
-                    p.grad is not None and not torch.isfinite(p.grad).all()
-                    for p in ctx.trainable_params
-                )
-                if has_nan_grad:
+                if not _grads_are_finite(ctx.trainable_params):
                     logger.warning(f"step {ctx.global_step}: gradient contains NaN/Inf, skipping optimizer.step()")
                     ctx.optimizer.zero_grad()
                     if ctx.scaler is not None:
@@ -899,6 +944,7 @@ def run(ctx: TrainingContext) -> None:
                     ctx.scheduler.step()
                 ctx.optimizer.zero_grad()
                 ctx.global_step += 1
+                ctx.state_writer.poll()
 
                 # Weight EMA: only accumulates after a real update step (not
                 # every micro-batch), or grad_accum would make the
@@ -910,11 +956,8 @@ def run(ctx: TrainingContext) -> None:
                 ctx.timestep_sampler.maybe_refresh(ctx.global_step)
 
                 # Record loss history
-                loss_val = float(loss.item() * group_size)
-                denoise_loss_val = (
-                    float(denoise_loss_log.item())
-                    if denoise_loss_log is not None else loss_val
-                )
+                loss_val = float(shown_loss.item())
+                denoise_loss_val = float(shown_denoise.item())
                 sra_align_loss_val = (
                     float(sra_align_loss_log.item())
                     if sra_align_loss_log is not None else None
@@ -1077,6 +1120,7 @@ def run(ctx: TrainingContext) -> None:
                         _save_adapter(ctx, lora_path)
                     ctx.emit(f"Saved training state (step {ctx.global_step}): {state_path.name}")
                     ctx.wandb_monitor.upload_state_manual(state_path)
+                    _prune_saved_states(ctx, args)
 
                 # Time-based mid-epoch refresh of the automatic recovery point
                 if (
@@ -1089,6 +1133,13 @@ def run(ctx: TrainingContext) -> None:
 
                 # Check max_steps
                 if args.max_steps and ctx.global_step >= args.max_steps:
+                    # The run ends mid-epoch: leave the recovery point at this
+                    # exact step, so Extend continues from here rather than from
+                    # the previous epoch end / timed refresh.
+                    if dl_len is not None and batch_idx + 1 >= dl_len:
+                        _write_auto_state(ctx, args, epoch + 1, 0)
+                    else:
+                        _write_auto_state(ctx, args, epoch, batch_idx + 1)
                     break
 
         # Actions performed after an epoch ends
@@ -1161,6 +1212,7 @@ def run(ctx: TrainingContext) -> None:
                         _save_adapter(ctx, lora_path)
                 ctx.emit(f"Saved training state (epoch {ctx.current_epoch}): {state_path.name}")
                 ctx.wandb_monitor.upload_state_manual(state_path)
+                _prune_saved_states(ctx, args)
 
             # ADR 0006 Addendum 1 scheme delta: at the end of every epoch,
             # **unconditionally** write auto_epoch_state.pt (overwriting).
@@ -1179,6 +1231,20 @@ def run(ctx: TrainingContext) -> None:
         # Check max_steps
         if args.max_steps and ctx.global_step >= args.max_steps:
             break
+    ctx.state_writer.wait()
+
+
+def _prune_saved_states(ctx, args) -> None:
+    """Keep the newest ``save_state_keep_last`` periodic states of this run (0 = all)."""
+    keep = int(getattr(args, "save_state_keep_last", 0) or 0)
+    if keep <= 0 or ctx.lora_task_id is None:  # without a task id the folder is shared by CLI runs
+        return
+    states = sorted(ctx.state_dir().glob("training_state_*.pt"), key=lambda p: p.stat().st_mtime)
+    for old in states[:-keep]:
+        try:
+            old.unlink()
+        except OSError as exc:
+            logger.warning(f"could not delete the old training state {old.name}: {exc}")
 
 
 def _extra_state(ctx) -> dict:
@@ -1213,6 +1279,26 @@ def _write_auto_state(ctx, args, epoch: int, batch_offset: int) -> None:
             monitor_data = get_state()
         except Exception:
             pass
+    step = ctx.global_step
+
+    def written() -> None:
+        ctx.wandb_monitor.upload_state_auto(auto_state_path)
+        # Update ctx fields for handle_interrupt to use when emitting pause_state
+        ctx.last_auto_epoch_state_path = auto_state_path
+        ctx.last_auto_epoch_config_path = auto_config_path
+        if batch_offset:
+            ctx.emit(f"Refreshed the recovery point (step {step})")
+        # The supervisor's `_on_line` catches this event -> marks
+        # slot.last_auto_epoch_state_path -> the is_pausable upgrade condition is
+        # met -> SSE unlocks the UI pause button (ADR Addendum 1); it also
+        # persists the path as the task's resume point (Addendum 2).
+        emit_event("auto_epoch_backup_written", {
+            "state_path": str(auto_state_path),
+            "config_path": str(auto_config_path),
+            "epoch": epoch,
+            "step": step,
+        })
+
     # Write the config snapshot first -- small and low failure probability
     write_config_snapshot(auto_config_path, args, ctx.sample_prompts)
     with optimizer_eval_mode(ctx.optimizer):
@@ -1227,20 +1313,6 @@ def _write_auto_state(ctx, args, epoch: int, batch_offset: int) -> None:
             ema=ctx.ema,
             extras=_extra_state(ctx),
             epoch_batch_offset=batch_offset,
+            writer=ctx.state_writer,
+            after=written,
         )
-    ctx.wandb_monitor.upload_state_auto(auto_state_path)
-    # Update ctx fields for handle_interrupt to use when emitting pause_state
-    ctx.last_auto_epoch_state_path = auto_state_path
-    ctx.last_auto_epoch_config_path = auto_config_path
-    if batch_offset:
-        ctx.emit(f"Refreshed the recovery point (step {ctx.global_step})")
-    # The supervisor's `_on_line` catches this event -> marks
-    # slot.last_auto_epoch_state_path -> the is_pausable upgrade condition is
-    # met -> SSE unlocks the UI pause button (ADR Addendum 1); it also
-    # persists the path as the task's resume point (Addendum 2).
-    emit_event("auto_epoch_backup_written", {
-        "state_path": str(auto_state_path),
-        "config_path": str(auto_config_path),
-        "epoch": epoch,
-        "step": ctx.global_step,
-    })

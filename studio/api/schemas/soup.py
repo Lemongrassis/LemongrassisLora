@@ -18,7 +18,7 @@ class SoupInput(BaseModel):
 
 
 class SoupMergeBody(BaseModel):
-    inputs: list[SoupInput] = Field(..., min_length=2, max_length=12)
+    inputs: list[SoupInput] = Field(..., min_length=2, max_length=60)
     name: str
     method: Literal["average", "sum"] = "average"
     overwrite: bool = False

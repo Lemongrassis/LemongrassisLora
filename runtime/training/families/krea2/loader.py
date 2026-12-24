@@ -27,6 +27,7 @@ import torch
 from safetensors import safe_open
 
 from modeling.krea2 import KREA2_CONFIG, Krea2Config, SingleStreamDiT
+from modeling.weight_reader import open_weights
 from training.families.krea2.quant_fp8 import (
     INT8_TENSORWISE_FORMAT,
     MXFP8_FORMAT,
@@ -672,8 +673,12 @@ def load_krea2_model(
             checkpoint, swapped_prefixes, normalized_to_source, dtype,
         ))
 
-    with safe_open(str(checkpoint), framework="pt", device="cpu") as handle:
-        for normalized, source_key in normalized_to_source.items():
+    wanted = {source: normalized for normalized, source in normalized_to_source.items()}
+    with open_weights(checkpoint) as handle:
+        for source_key in handle.keys():  # file order: no jumping around the disk
+            normalized = wanted.get(source_key)
+            if normalized is None:
+                continue
             tensor = handle.get_tensor(source_key)
             int8_layer = (
                 normalized[: -len(".weight")]

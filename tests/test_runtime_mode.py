@@ -75,7 +75,7 @@ def test_content_dir_alone_does_not_flip_to_colab(
     clean_env: None, monkeypatch: pytest.MonkeyPatch  # noqa: ARG001
 ) -> None:
     monkeypatch.setattr(
-        runtime_mode.Path, "is_dir", lambda self: str(self) == "/content"
+        runtime_mode.Path, "is_dir", lambda self: self.as_posix() == "/content"
     )
     assert runtime_mode.detect_signals()["content_dir"] is True
     assert runtime_mode.detect() == "local"

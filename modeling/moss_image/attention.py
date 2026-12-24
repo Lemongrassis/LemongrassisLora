@@ -8,11 +8,19 @@ class AttentionParams:
     mode: str
     mask: torch.Tensor | None = None
     seqlens: tuple[int, ...] | None = None
+    #: Valid tokens per sample of ``mask``. Read from the GPU once per forward: every block
+    #: asking for them again would make the CPU wait for the GPU in each of the 42 blocks.
+    valid_lens: tuple[int, ...] | None = None
 
     @classmethod
     def create_attention_params_from_mask(cls, mode, split, image_length, mask):
+        mask = mask.bool()
+        lengths = [image_length + int(n) for n in mask.sum(dim=1).tolist()]
+        if min(lengths) == image_length + mask.shape[1]:
+            # No padding (always so with one sample per batch): plain attention, no mask
+            return cls(mode)
         image = torch.ones(mask.shape[0], image_length, device=mask.device, dtype=torch.bool)
-        return cls(mode, torch.cat((image, mask.bool()), dim=1))
+        return cls(mode, torch.cat((image, mask), dim=1), valid_lens=tuple(lengths))
 
 def attention(qkv, *, attn_params):
     if attn_params.seqlens is not None:
@@ -34,14 +42,24 @@ def attention(qkv, *, attn_params):
                 out = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)).transpose(1, 2)
             outputs.append(out.flatten(2))
         return torch.cat(outputs, dim=1)
+    if attn_params.mask is None:
+        # Every token is valid: the whole batch goes through one call
+        if attn_params.mode == "xformers":
+            from xformers.ops import memory_efficient_attention
+            return memory_efficient_attention(*(x.contiguous() for x in qkv)).flatten(2)
+        if attn_params.mode == "flash":
+            from flash_attn import flash_attn_func
+            return flash_attn_func(*(x.contiguous() for x in qkv)).flatten(2)
+        q, k, v = (x.transpose(1, 2) for x in qkv)
+        return F.scaled_dot_product_attention(q, k, v).transpose(1, 2).flatten(2)
     q, k, v = (x.transpose(1, 2) for x in qkv)
     mask = attn_params.mask[:, None, None, :]
+    lengths = attn_params.valid_lens or tuple(attn_params.mask.sum(dim=1).tolist())
     if attn_params.mode == "xformers":
         from xformers.ops import memory_efficient_attention
         # Per-sample attention avoids allocating a quadratic padding mask.
         outputs = []
-        for i, valid in enumerate(attn_params.mask):
-            length = int(valid.sum())
+        for i, length in enumerate(lengths):
             out = memory_efficient_attention(
                 q[i:i+1, :, :length].transpose(1, 2).contiguous(),
                 k[i:i+1, :, :length].transpose(1, 2).contiguous(),
@@ -52,8 +70,7 @@ def attention(qkv, *, attn_params):
     if attn_params.mode == "flash":
         from flash_attn import flash_attn_func
         outputs = []
-        for i, valid in enumerate(attn_params.mask):
-            length = int(valid.sum())
+        for i, length in enumerate(lengths):
             out = flash_attn_func(
                 q[i:i+1, :, :length].transpose(1, 2).contiguous(),
                 k[i:i+1, :, :length].transpose(1, 2).contiguous(),

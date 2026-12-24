@@ -963,61 +963,6 @@ class TimestepEmbedding(nn.Module):
         return emb_B_T_D, adaln_lora_B_T_3D
 
 
-class FourierFeatures(nn.Module):
-    """
-    Implements a layer that generates Fourier features from input tensors, based on randomly sampled
-    frequencies and phases. This can help in learning high-frequency functions in low-dimensional problems.
-
-    [B] -> [B, D]
-
-    Parameters:
-        num_channels (int): The number of Fourier features to generate.
-        bandwidth (float, optional): The scaling factor for the frequency of the Fourier features. Defaults to 1.
-        normalize (bool, optional): If set to True, the outputs are scaled by sqrt(2), usually to normalize
-                                    the variance of the features. Defaults to False.
-
-    Example:
-        >>> layer = FourierFeatures(num_channels=256, bandwidth=0.5, normalize=True)
-        >>> x = torch.randn(10, 256)  # Example input tensor
-        >>> output = layer(x)
-        >>> print(output.shape)  # Expected shape: (10, 256)
-    """
-
-    def __init__(self, num_channels: int, bandwidth: int = 1, normalize: bool = False):
-        super().__init__()
-        self.register_buffer("freqs", 2 * np.pi * bandwidth * torch.randn(num_channels), persistent=True)
-        self.register_buffer("phases", 2 * np.pi * torch.rand(num_channels), persistent=True)
-        self.gain = np.sqrt(2) if normalize else 1
-        self.bandwidth = bandwidth
-        self.num_channels = num_channels
-
-        self.reset_parameters()
-
-    def reset_parameters(self) -> None:
-        generator = torch.Generator()
-        generator.manual_seed(0)
-        self.freqs = (
-            2 * np.pi * self.bandwidth * torch.randn(self.num_channels, generator=generator).to(self.freqs.device)
-        )
-        self.phases = 2 * np.pi * torch.rand(self.num_channels, generator=generator).to(self.freqs.device)
-
-    def forward(self, x: torch.Tensor, gain: float = 1.0) -> torch.Tensor:
-        """
-        Apply the Fourier feature transformation to the input tensor.
-
-        Args:
-            x (torch.Tensor): The input tensor.
-            gain (float, optional): An additional gain factor applied during the forward pass. Defaults to 1.
-
-        Returns:
-            torch.Tensor: The transformed tensor, with Fourier features applied.
-        """
-        in_dtype = x.dtype
-        x = x.to(torch.float32).ger(self.freqs.to(torch.float32)).add(self.phases.to(torch.float32))
-        x = x.cos().mul(self.gain * gain).to(in_dtype)
-        return x
-
-
 class PatchEmbed(nn.Module):
     """
     PatchEmbed is a module for embedding patches from an input tensor by applying either 3D or 2D convolutional layers,

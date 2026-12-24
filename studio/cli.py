@@ -457,6 +457,8 @@ _WINDOWS_TRITON_FOR_TORCH: dict[tuple[int, int], tuple[int, int]] = {
     (2, 12): (3, 7),
     (2, 13): (3, 7),
     (2, 14): (3, 8),
+    (2, 15): (3, 9),
+    (2, 16): (3, 9),
 }
 
 
@@ -563,7 +565,7 @@ def _check_torch_cuda() -> None:
                 f"        Uninstall and reinstall the CUDA build:\n"
                 f"          pip uninstall torch torchvision -y\n"
                 f"          # pick the index matching your CUDA version, e.g. CUDA 12.8:\n"
-                f"          pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128",
+                f"          pip install torch torchvision --index-url https://download.pytorch.org/whl/cu132",
                 file=sys.stderr,
             )
         else:
@@ -964,7 +966,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--skip-pending", action="store_true",
                        help="Skip pending pip installs (torch reinstall, etc) and start right away")
     p_run.add_argument("--torch", metavar="TAG",
-                       help="Force a torch CUDA build (cu128/cu126/cu124/cu118/cpu); "
+                       help="Force a torch CUDA build (cu132/cu128/cu126/cu124/cu118/cpu); "
                             "reinstalls automatically if it doesn't match. Useful on CPU rental "
                             "machines that come with GPU torch preinstalled.")
     p_run.set_defaults(func=cmd_run)
@@ -983,7 +985,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dev.add_argument("--skip-pending", action="store_true",
                        help="Skip pending pip installs (torch reinstall, etc) and start right away")
     p_dev.add_argument("--torch", metavar="TAG",
-                       help="Force a torch CUDA build (cu128/cu126/cu124/cu118/cpu)")
+                       help="Force a torch CUDA build (cu132/cu128/cu126/cu124/cu118/cpu)")
     p_dev.set_defaults(func=cmd_dev)
 
     p_build = sub.add_parser("build", help="Build the frontend only")

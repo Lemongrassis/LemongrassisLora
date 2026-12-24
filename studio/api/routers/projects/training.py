@@ -41,7 +41,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
-from ...deps import _resolve_model_paths
+from ...deps import _resolve_model_paths, _supervisor
 from ...errors import _safe_join_or_400
 from ..logs import read_task_log
 from ...responses import _thumb_response
@@ -747,7 +747,8 @@ def get_bucket_distribution_endpoint(pid: int, vid: int) -> dict[str, Any]:
             prefer_json = bool(cfg.get("prefer_json", True))
         except version_config.VersionConfigError:
             cfg = {}
-    groups = versions.compute_bucket_histogram(train_dir, resolutions, ar_limit, prefer_json)
+    groups = versions.compute_bucket_histogram(
+        train_dir, resolutions, ar_limit, prefer_json, no_upscale=bool(cfg.get("bucket_no_upscale")))
 
     # NaViT packing mode: includes a real packing-simulation estimate of pack count (the
     # frontend's step-count formula can't just divide by batch_size in this mode -- batching

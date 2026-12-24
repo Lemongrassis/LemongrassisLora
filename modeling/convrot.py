@@ -23,15 +23,11 @@ basis).
 
 import json
 import math
-import os
-from collections.abc import Iterable
-from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Union
+from typing import Optional, Sequence
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from tqdm import tqdm
 
 from .convrot_kernels import (
     HAS_TRITON,
@@ -98,13 +94,6 @@ def parse_comfy_quant_spec(key: str, tensor: torch.Tensor) -> dict:
     return spec
 
 
-def canonicalize_convrot_int8_key(key: str) -> str:
-    """Map the ComfyUI ``.weight_scale`` suffix to the ``.scale_weight`` layout used by the monkey patch."""
-    if key.endswith(COMFY_WEIGHT_SCALE_SUFFIX):
-        return key[: -len(COMFY_WEIGHT_SCALE_SUFFIX)] + ".scale_weight"
-    return key
-
-
 # endregion
 
 
@@ -156,6 +145,25 @@ def quantize_weight_convrot(key: str, tensor: torch.Tensor, allowed_groupsizes: 
     return quantized_weight, scale_tensor, groupsize
 
 
+def _use_fused_kernel(x: torch.Tensor, fwd_mode: str) -> bool:
+    """W8A8 goes through the fused Triton kernel when there is one; W8A16 never does."""
+    return fwd_mode == "int8" and HAS_TRITON and x.is_cuda
+
+
+# The fused kernel as a registered op: ``torch.compile`` can't look inside a hand-written Triton
+# launch, but with a shape rule it can place the call in a compiled block. Outside compilation the
+# kernel is called directly, as before.
+@torch.library.custom_op("lemongrassis::convrot_int8_linear", mutates_args=())
+def _fused_int8_linear_op(x: torch.Tensor, wq: torch.Tensor, w_scale: torch.Tensor,
+                          bias: Optional[torch.Tensor], groupsize: int) -> torch.Tensor:
+    return int8_linear(x, wq, w_scale.reshape(-1), bias, x.dtype, True, groupsize)
+
+
+@_fused_int8_linear_op.register_fake
+def _fused_int8_linear_fake(x, wq, w_scale, bias, groupsize):
+    return x.new_empty((*x.shape[:-1], wq.shape[0]))
+
+
 class ConvRotInt8LinearFn(torch.autograd.Function):
     @staticmethod
     @torch.amp.custom_fwd(device_type="cuda")
@@ -169,8 +177,11 @@ class ConvRotInt8LinearFn(torch.autograd.Function):
             if bias is not None:
                 bias = bias.to(cast_dtype)
         # fwd_mode "int8": fused W8A8 (activations quantized per row); "bf16": W8A16, the eager path below
-        if fwd_mode == "int8" and HAS_TRITON and x.is_cuda:
-            out = int8_linear(x, wq, w_scale.reshape(-1), bias, x.dtype, True, groupsize)
+        if _use_fused_kernel(x, fwd_mode):
+            if torch.compiler.is_compiling():
+                out = _fused_int8_linear_op(x, wq, w_scale, bias, groupsize)
+            else:
+                out = int8_linear(x, wq, w_scale.reshape(-1), bias, x.dtype, True, groupsize)
         else:
             # eager fallback: rotation + transient dequantized matmul, no activation quantization
             h = _build_hadamard(groupsize, device=x.device, dtype=x.dtype)
@@ -257,77 +268,6 @@ def _patch_convrot_int8_embedding(module: nn.Embedding, groupsize: int, embeddin
     module._convrot_groupsize = groupsize
     module._convrot_embedding_dtype = embedding_dtype
     module.forward = convrot_int8_embedding_forward_patch.__get__(module, type(module))
-
-
-def apply_convrot_int8_monkey_patch(
-    model: nn.Module,
-    optimized_state_dict: dict,
-    bwd_mode: str = "bf16",
-    groupsize: int = CONVROT_GROUPSIZE,
-    groupsize_map: Optional[Dict[str, int]] = None,
-    embedding_dtype: torch.dtype = torch.bfloat16,
-) -> nn.Module:
-    """
-    Apply monkey patching to a model using a ConvRot INT8 optimized state dict. Call before ``load_state_dict(assign=True)``
-    and freeze the model (``requires_grad_(False)``) first: int8 tensors cannot require grad, and an assign load re-wraps
-    the incoming tensors with the meta parameters' ``requires_grad``.
-
-    Args:
-        model (nn.Module): Model instance to patch
-        optimized_state_dict (dict): state dict produced by ConvRotInt8Quantizer
-        bwd_mode (str): "bf16" (transient dequant, safe default) or "int8" (quantizes gradients, faster, requires triton)
-        groupsize (int): ConvRot group size for modules not listed in ``groupsize_map``
-        groupsize_map (Optional[Dict[str, int]]): per-module group sizes (``ConvRotInt8Quantizer.module_groupsizes``);
-            needed when a checkpoint mixes group sizes
-        embedding_dtype (torch.dtype): output dtype of the dequantizing lookup of quantized ``nn.Embedding`` modules
-
-    Returns:
-        nn.Module: The patched model (same instance, modified in-place)
-    """
-    _validate_convrot_bwd_mode(bwd_mode)
-
-    scale_keys = [k for k in optimized_state_dict.keys() if k.endswith(".scale_weight")]
-
-    patched_module_paths = set()
-    scale_shape_info = {}
-    for scale_key in scale_keys:
-        module_path = scale_key.rsplit(".scale_weight", 1)[0]
-        patched_module_paths.add(module_path)
-        scale_shape_info[module_path] = optimized_state_dict[scale_key].shape
-
-    patched_paths = set()
-    embedding_count = 0
-    for name, module in model.named_modules():
-        if name not in patched_module_paths:
-            continue
-        if isinstance(module, nn.Linear) or isinstance(module, nn.Embedding):
-            # register the scale_weight as a buffer to load the state_dict
-            module.register_buffer("scale_weight", torch.ones(scale_shape_info[name], dtype=torch.float32))
-            module_groupsize = groupsize_map.get(name, groupsize) if groupsize_map is not None else groupsize
-            if isinstance(module, nn.Linear):
-                _patch_convrot_int8_linear(module, module_groupsize, bwd_mode)
-            else:
-                _patch_convrot_int8_embedding(module, module_groupsize, embedding_dtype)
-                embedding_count += 1
-            patched_paths.add(name)
-        else:
-            raise ValueError(f"ConvRot INT8 state dict declares {name}, which is neither nn.Linear nor nn.Embedding ({type(module).__name__})")
-
-    unmatched = sorted(patched_module_paths - patched_paths)
-    if unmatched:
-        raise ValueError(f"ConvRot INT8 state dict declares missing module {unmatched[0]} (total {len(unmatched)} unmatched)")
-
-    model.is_convrot_int8 = True
-    model.convrot_int8_layer_count = len(patched_paths)
-    logger.info(
-        f"Number of ConvRot INT8 monkey-patched modules: {len(patched_paths)}"
-        + (f" (including {embedding_count} embeddings)" if embedding_count else "")
-    )
-    return model
-
-
-def is_convrot_int8_model(model: nn.Module) -> bool:
-    return bool(getattr(model, "is_convrot_int8", False))
 
 
 # endregion

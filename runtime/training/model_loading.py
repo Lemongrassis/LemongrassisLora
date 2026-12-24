@@ -164,10 +164,10 @@ def _pick_best_prefix_remap(sd_keys: list[str], model_keys: set[str]) -> tuple[l
 
 
 def _load_safetensors_state_dict(path: Path) -> dict:
-    from safetensors import safe_open
+    from modeling.weight_reader import open_weights
 
     sd = {}
-    with safe_open(path, framework="pt", device="cpu") as f:
+    with open_weights(path) as f:
         for k in f.keys():
             sd[k] = f.get_tensor(k)
     return sd
@@ -228,13 +228,14 @@ def resolve_path_best_effort(path_str: str, bases: list[Path]) -> str:
     return path_str
 
 
-def _load_weights_best_effort(model: torch.nn.Module, sd: dict, label: str) -> dict:
+def _load_weights_best_effort(model: torch.nn.Module, sd: dict, label: str, *, assign: bool = False) -> dict:
     """
     More robust weight loading:
     - automatically tries stripping common prefixes (model./module./...)
     - logs match rate, missing/unexpected keys
     - raises immediately if a critical module failed to load (avoids
       continuing to train while sampling produces pure noise)
+    - ``assign``: the model takes over the loaded tensors (for a model built without memory)
     """
     model_keys = set(model.state_dict().keys())
     sd_keys = list(sd.keys())
@@ -243,7 +244,7 @@ def _load_weights_best_effort(model: torch.nn.Module, sd: dict, label: str) -> d
     # another large key->tensor mapping while loading multi-GB checkpoints.
     remapped = sd if not prefixes else {_strip_prefixes(k, prefixes): v for k, v in sd.items()}
 
-    incompatible = model.load_state_dict(remapped, strict=False)
+    incompatible = model.load_state_dict(remapped, strict=False, assign=assign)
     missing = list(getattr(incompatible, "missing_keys", []) or [])
     unexpected = list(getattr(incompatible, "unexpected_keys", []) or [])
 

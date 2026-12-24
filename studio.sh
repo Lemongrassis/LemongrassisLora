@@ -13,9 +13,9 @@
 #
 #   --torch=<tag>     Force a specific PyTorch CUDA wheel on first-run venv setup
 #                     AND (via Python cli) reinstall if the current torch differs.
-#                     Tags: cu128 cu126 cu124 cu118 cpu
+#                     Tags: cu132 cu128 cu126 cu124 cu118 cpu
 #                     Use this on CPU-only rentals when you want GPU torch pre-installed
-#                     for a later GPU machine.  Example: ./studio.sh --torch=cu128
+#                     for a later GPU machine.  Example: ./studio.sh --torch=cu132
 #
 #   subcommand: run (default) | dev | build | test
 #
@@ -24,14 +24,14 @@
 #     --host <H>      bind host (default 127.0.0.1)
 #     --no-browser    do not auto-open browser
 #     --no-build      skip frontend rebuild check
-#     --torch <tag>   force torch CUDA tag (cu128/cu126/cu124/cu118/cpu)
+#     --torch <tag>   force torch CUDA tag (cu132/cu128/cu126/cu124/cu118/cpu)
 #
 #   dev subcommand flags:
 #     --port <N>      backend uvicorn port (default 8765)
 #     --fe-port <N>   frontend Vite dev server port (default 5173)
 #     --host <H>      bind host (default 127.0.0.1)
 #     --no-browser    do not auto-open browser
-#     --torch <tag>   force torch CUDA tag (cu128/cu126/cu124/cu118/cpu)
+#     --torch <tag>   force torch CUDA tag (cu132/cu128/cu126/cu124/cu118/cpu)
 #
 # Safe to run with either ./studio.sh or `bash studio.sh`.
 # Avoid `source studio.sh` -- not needed (we call venv python directly).

@@ -17,6 +17,9 @@ class _Dataset:
     def caption_for_sample(self, sample):
         return self._captions[str(sample["image"])]
 
+    def caption_variants_for_sample(self, sample):
+        return [self.caption_for_sample(sample)]
+
 
 class _Family:
     def __init__(self, strategy):

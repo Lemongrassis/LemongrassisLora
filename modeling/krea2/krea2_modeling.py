@@ -503,6 +503,11 @@ class SingleStreamDiT(nn.Module):
             if attention_mask.shape != (batch, text_len):
                 raise ValueError("Krea2 attention_mask must be (B,text_len)")
             attention_mask = attention_mask.to(device=x.device, dtype=torch.bool)
+            if bool(attention_mask.all()):
+                # Nothing is padded (always the case for one caption): the mask would hide nothing
+                # but still switch attention from the flash kernel to a much slower one
+                attention_mask = None
+        if attention_mask is not None:
             text_mask = attention_mask[:, None, None, :]
             image_mask = torch.ones(
                 batch,

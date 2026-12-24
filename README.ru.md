@@ -306,7 +306,7 @@ python -m studio dev          # режим разработки: Vite :5173 + uv
 python -m studio build        # только собрать UI
 python -m studio test         # pytest + vitest
 
-studio.bat --torch=cu128      # принудительно выбрать сборку PyTorch
+studio.bat --torch=cu132      # принудительно выбрать сборку PyTorch
 studio.bat --reinstall        # пересоздать venv (studio_data сохраняется)
 LemongrassisLora.exe --check   # диагностика: Python, venv, GPU, пути кешей
 

@@ -68,6 +68,7 @@ def _native_dataset_kwargs(args, ctx) -> dict:
         native_token_budget=int(getattr(args, "navit_token_budget", 0) or 0),
         native_over_budget=str(getattr(args, "navit_native_over_budget", "downscale") or "downscale"),
         native_max_side_tokens=_rope_max_side_tokens(ctx),
+        native_target_area=int(getattr(args, "navit_native_target_area", 0) or 0),
     )
     count = getattr(ctx.family, "navit_text_token_count", None)
     if count is not None:
@@ -172,6 +173,9 @@ def run(ctx: TrainingContext) -> None:
         caption_keep_tags=int(getattr(args, "moss_caption_keep_tags", 1) or 0),
         caption_variation_tag_dropout=float(getattr(args, "moss_caption_tag_dropout", 0.0) or 0.0),
         caption_variation_seed=int(getattr(args, "seed", 0) or 0),
+        caption_variation_mode=str(getattr(args, "moss_caption_variation_mode", "cycle") or "cycle"),
+        caption_type_weights=getattr(args, "moss_caption_type_weights", None) or (),
+        bucket_no_upscale=bool(getattr(args, "bucket_no_upscale", False)),
         **native_kwargs,
     )
     ctx.dataset = ctx.base_dataset
@@ -217,6 +221,7 @@ def run(ctx: TrainingContext) -> None:
                 caption_override=reg_caption if reg_caption else None,
                 resolutions=res_list,
                 aspect_ratio_limit=ar_limit,
+                bucket_no_upscale=bool(getattr(args, "bucket_no_upscale", False)),
                 **native_kwargs,
             )
             if len(reg_base) == 0:

@@ -204,6 +204,9 @@ def test_load_moves_each_payload_to_target_before_assign(
         def __exit__(self, *_args) -> None:
             return None
 
+        def keys(self) -> list[str]:
+            return ["raw.first", "raw.last"]
+
         def get_tensor(self, key: str) -> _Payload:
             return _Payload(key)
 
@@ -230,7 +233,7 @@ def test_load_moves_each_payload_to_target_before_assign(
     )
     monkeypatch.setattr(
         krea2_loader,
-        "safe_open",
+        "open_weights",
         lambda *_args, **_kwargs: _PayloadHandle(),
     )
 
@@ -245,8 +248,8 @@ def test_load_moves_each_payload_to_target_before_assign(
     assert events == [
         ("move", "raw.first", torch.device("cpu"), torch.float64),
         ("move", "raw.last", torch.device("cpu"), torch.float64),
+        ("requires_grad", False),  # before the assign: int8 tensors can't take over requires_grad
         ("assign", ("first.weight", "last.weight"), True, True),
-        ("requires_grad", False),
     ]
 
 

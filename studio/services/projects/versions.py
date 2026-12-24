@@ -708,6 +708,7 @@ def compute_bucket_histogram(
     resolutions: list[int],
     aspect_ratio_limit: float = 2.0,
     prefer_json: bool = True,
+    no_upscale: bool = False,
 ) -> list[dict[str, Any]]:
     """Compute the training set's ARB bucket distribution using the **real** BucketManager (matches actual training bucket-for-bucket).
 
@@ -723,7 +724,7 @@ def compute_bucket_histogram(
     introducing a third copy of the bucketing algorithm. Returns ``[{reso,
     buckets: [{w, h, count}]}]``, resolutions ascending, buckets by count descending.
     """
-    from runtime.training.dataset import BucketManager, ImageDataset
+    from runtime.training.dataset import BucketManager, ImageDataset, bucket_without_upscale
     from PIL import Image
 
     train_dir = Path(train_dir)
@@ -751,8 +752,15 @@ def compute_bucket_histogram(
                 w, h = im.size
         except Exception:
             return
-        for target_reso in resos:
-            bw, bh = mgr_for(target_reso).get_bucket(w, h)
+        seen: set[tuple[int, int]] = set()
+        for target_reso in sorted(resos) if no_upscale else resos:
+            if no_upscale:
+                bw, bh = bucket_without_upscale(mgr_for, w, h, target_reso)
+                if (bw, bh) in seen:
+                    continue
+                seen.add((bw, bh))
+            else:
+                bw, bh = mgr_for(target_reso).get_bucket(w, h)
             bmap = hist.setdefault(int(target_reso), {})
             bmap[(bw, bh)] = bmap.get((bw, bh), 0) + repeat
 
@@ -904,7 +912,9 @@ def compute_navit_pack_estimate(
                 resolutions=base_resos, aspect_ratio_limit=aspect_ratio_limit, prefer_json=prefer_json,
                 caption_override=(cfg.get("reg_caption") or None) if index else None,
                 native_resolution=native_resolution, native_token_budget=token_budget,
-                native_over_budget=over_budget, native_text_tokens=count_tokens)
+                native_over_budget=over_budget, native_text_tokens=count_tokens,
+                native_target_area=int(cfg.get("navit_native_target_area") or 0),
+                bucket_no_upscale=bool(cfg.get("bucket_no_upscale")))
             for sample, size in zip(ds.samples, ds.bucket_for_index):
                 if size is None:
                     continue

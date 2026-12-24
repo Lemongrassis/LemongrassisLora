@@ -15,6 +15,12 @@ from studio.infrastructure.paths import resolve_studio_data, DEFAULT_STUDIO_DATA
 from studio.services import studio_data as svc
 
 
+@pytest.fixture(autouse=True)
+def _no_location_override(monkeypatch):
+    """conftest points ALS_STUDIO_DATA at a temp dir; these tests are about the pointer file."""
+    monkeypatch.delenv("ALS_STUDIO_DATA", raising=False)
+
+
 # ---------------------------------------------------------------------------
 # resolve_studio_data -- pointer file resolution
 # ---------------------------------------------------------------------------

@@ -302,9 +302,3 @@ def patch_int8_embedding(module: nn.Embedding, scale: Tensor, group: int,
     module._int8_compute_dtype = compute_dtype
     module.forward = MethodType(_int8_convrot_embedding_forward, module)
 
-
-def model_has_int8_layers(model: object) -> bool:
-    modules = getattr(model, "modules", None)
-    if not callable(modules):
-        return False
-    return any(isinstance(m, nn.Linear) and m.weight.dtype == torch.int8 for m in modules())

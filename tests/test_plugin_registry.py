@@ -662,7 +662,8 @@ def test_no_optimizer_type_dispatch_in_phases_optimizer() -> None:
 def test_no_lora_type_dispatch_in_phases_models() -> None:
     text = (RUNTIME_DIR / "training" / "phases" / "models.py").read_text(encoding="utf-8")
     assert "AnimaLycorisAdapter(preset=ANIMA_PRESET, " not in text
-    assert "build_adapter(args, preset=ctx.family.lora_preset())" in text
+    assert "ctx.family.lora_preset()" in text
+    assert "build_adapter(args, preset=preset)" in text
 
 
 def test_adapter_builders_do_not_import_anima_preset() -> None:

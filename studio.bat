@@ -4,7 +4,7 @@ REM LemongrassisLora Windows shortcut -- forwards to: python -m studio
 REM Usage:
 REM   .\studio.bat                          same as: python -m studio run
 REM   .\studio.bat --reinstall              DELETE venv\ and rebuild (studio_data\ kept)
-REM   .\studio.bat --torch=cu128            force GPU torch (cu128/cu126/cu124/cu118/cpu)
+REM   .\studio.bat --torch=cu132            force GPU torch (cu132/cu128/cu126/cu124/cu118/cpu)
 REM   .\studio.bat dev                      frontend + backend dev mode
 REM   .\studio.bat dev --fe-port 5174       Vite on port 5174
 REM   .\studio.bat dev --port 8766          backend on port 8766

@@ -130,10 +130,56 @@ class AnimaFamily:
                            dtype=None) -> None:
         return None  # Anima encodes online every step (spec.text.strategy="online"), no cache
 
+    #: Captions kept per run (512 x 1024 bf16 = 1 MB each, in RAM)
+    _REUSE_LIMIT = 512
+
     def encode_text_for_batch(self, text, dit, captions, device, dtype, *,
                               comfy_encoding: bool = True, kv_trim: bool = False,
                               return_t5_attn: bool = False):
-        """Online encoding per step (moved down from the loop.py text block, behavior unchanged).
+        """Text conditioning of a batch; a caption seen before in this run isn't encoded again.
+
+        Qwen and the LLM adapter are frozen, so the same caption gives the same tensor every
+        epoch. Only for one caption at a time: in a larger batch the padding of the longest
+        caption takes part in the encoding, so the result belongs to the batch. Skipped when the
+        text side is being trained, and given up when captions never repeat (tag shuffle).
+        """
+        import torch
+        from collections import OrderedDict
+
+        options = dict(comfy_encoding=comfy_encoding, kv_trim=kv_trim, return_t5_attn=return_t5_attn)
+        adapter = getattr(dit, "llm_adapter", None)
+        reusable = (
+            len(captions) == 1 and adapter is not None
+            and not getattr(text[0], "_train_text_encoder", False)
+            and not any(p.requires_grad for p in adapter.parameters())
+        )
+        if not reusable:
+            return self._encode_text_online(text, dit, captions, device, dtype, **options)
+        store = getattr(dit, "_seen_captions", None)
+        if store is None:
+            store = dit._seen_captions = {"items": OrderedDict(), "hits": 0, "misses": 0}
+        if store["misses"] >= self._REUSE_LIMIT and not store["hits"]:
+            store["items"].clear()
+            return self._encode_text_online(text, dit, captions, device, dtype, **options)
+
+        items = store["items"]
+        key = (str(captions[0]), str(dtype), comfy_encoding, kv_trim, return_t5_attn)
+        found = items.get(key)
+        if found is None:
+            store["misses"] += 1
+            result = self._encode_text_online(text, dit, captions, device, dtype, **options)
+            items[key] = tuple(r.detach().cpu() for r in result) if return_t5_attn else result.detach().cpu()
+            if len(items) > self._REUSE_LIMIT:
+                items.popitem(last=False)
+            return result
+        store["hits"] += 1
+        items.move_to_end(key)
+        return tuple(r.to(device) for r in found) if return_t5_attn else found.to(device)
+
+    def _encode_text_online(self, text, dit, captions, device, dtype, *,
+                            comfy_encoding: bool = True, kv_trim: bool = False,
+                            return_t5_attn: bool = False):
+        """Online encoding (moved down from the loop.py text block, behavior unchanged).
 
         comfy_encoding=True (default): raw caption goes into Qwen; T5 tokenizes
         the whole string literally, same pipeline as test-generation / training
@@ -222,7 +268,10 @@ class AnimaFamily:
 
     def lora_preset_for_args(self, args) -> dict[str, Any]:
         """Training: adds the adaLN modulation targets when lora_train_adaln is on."""
-        return anima_preset(train_adaln=bool(getattr(args, "lora_train_adaln", False)))
+        return anima_preset(
+            train_adaln=bool(getattr(args, "lora_train_adaln", False)),
+            exclude_blocks=getattr(args, "lora_exclude_blocks", None) or (),
+        )
 
     def lora_preset_for_state_dict(self, keys) -> dict[str, Any]:
         """Inference: a file with adaLN modulation weights needs those targets too."""

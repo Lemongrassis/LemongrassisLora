@@ -1,12 +1,11 @@
 ﻿# Core dependencies
 torch>=2.0.0
 torchvision>=0.15.0
-diffusers>=0.32.0
-transformers>=5.3.0,<6
+# 5.16+ computes the MOSS text encoder slightly differently: captions already cached would no longer match
+transformers>=5.3.0,<5.16
 sentencepiece>=0.1.99
 protobuf>=3.20.0
 accelerate>=0.24.0
-peft>=0.8.0
 wandb>=0.16.0
 # bitsandbytes>=0.41.0   # Optional: required for optimizer_type=adamw8bit (quantizes
                         #           state to int8, VRAM ~= 1/4 of AdamW fp32). Not
@@ -23,14 +22,13 @@ wandb>=0.16.0
 lycoris-lora==4.1.3
 # Windows PyTorch does not bring Triton itself.  The Studio bootstrap narrows
 # this broad range to the minor paired with the installed PyTorch (for example,
-# torch 2.10/2.11 -> Triton 3.6) before importing flash-attn/xformers.
-triton-windows>=3.6.0.post26,<3.9; sys_platform == "win32"
+# torch 2.15/2.16 -> Triton 3.9) before importing flash-attn/xformers.
+triton-windows>=3.6.0.post26,<3.10; sys_platform == "win32"
 prodigyopt>=1.0          # Prodigy optimizer (required when anima_train.py optimizer=prodigy)
 # ProdigyPlusScheduleFree (LoganBooker) — the community-standard choice for Flux/Qwen-Image
 # LoRA, fixes Prodigy's mutation-epsilon issue. Pinned to >=2.0.0 because the v1.9.2 <-> v2.0.0
 # state_dict formats are incompatible.
 prodigy-plus-schedule-free>=2.0.0  # required when optimizer_type=prodigy_plus_schedulefree
-came-pytorch>=0.1.3      # CAME optimizer (required when optimizer_type=came; import name came_pytorch)
 # optimum-quanto>=0.2.0     # Optional: only needed for QBytesTensor when
                             # optimizer_type=automagic uses quanto weight quantization
                             # (utils/optimizer_utils.py has a try/except fallback that uses
@@ -39,19 +37,13 @@ came-pytorch>=0.1.3      # CAME optimizer (required when optimizer_type=came; im
 safetensors>=0.4.0
 Pillow>=10.0.0
 numpy>=1.24.0
-ImageHash>=4.3.0
+ImageHash>=4.3.0,<5
 tqdm>=4.66.0
-omegaconf>=2.3.0
 einops>=0.7.0
 # xformers>=0.0.23       # Optional: memory efficient attention (may fail on Windows)
 # flash-attn>=2.4.0      # Optional: FlashAttention (usually Linux only)
-lpips>=0.1.4
-pytorch-fid>=0.3.0
-pytorch-msssim>=0.2.1
 scipy>=1.10.0
-scikit-image>=0.20.0
 matplotlib>=3.7.0
-pandas>=2.0.0
 pillow-jxl-plugin>=1.3.0
 # Preprocessing upscale: spandrel is a generic super-resolution model loader (auto-detects
 # ESRGAN/RRDB/SwinIR and other architectures). 4x-AnimeSharp uses ESRGAN-RRDB, loaded
@@ -88,7 +80,7 @@ httpx[socks]>=0.27
 # NVIDIA GPU present -> onnxruntime-gpu>=1.20 (PyPI default, CUDA 12.x, covers RTX 30/40/50)
 # none -> onnxruntime (CPU fallback)
 # Users can also switch manually via Settings -> WD14 -> reinstall button.
-huggingface_hub>=0.20.0
+huggingface_hub>=0.20.0,<2
 
 # PP5.5 - regularization-set resolution clustering post-processing (K-means + silhouette)
 scikit-learn>=1.3.0

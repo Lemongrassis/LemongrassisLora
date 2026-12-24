@@ -78,6 +78,12 @@ def _swap_vram_discount(ctx: TrainingContext) -> float:
 def _load_dit(ctx: TrainingContext) -> None:
     args = ctx.args
     backend = getattr(args, "attention_backend", "flash_attn")
+    from training.block_compile import compile_requested
+    if compile_requested(args, ctx.family) and backend != "none":
+        # flash_attn / xformers are closed C++ calls: they would cut every compiled block into
+        # pieces. PyTorch's own attention stays inside the compiled graph.
+        logger.info("compile_blocks: attention goes through PyTorch SDPA instead of %s", backend)
+        backend = "none"
     if backend == "none":
         logger.info(
             "attention_backend=none, neither flash_attn nor xformers enabled, using PyTorch SDPA"
@@ -188,25 +194,46 @@ def _setup_block_swap(ctx: TrainingContext) -> None:
 
 
 def _setup_partial_checkpoint(ctx: TrainingContext) -> None:
-    """Partial gradient checkpointing (Anima): the leading DiT blocks skip the recompute.
+    """Partial gradient checkpointing: leading DiT blocks skip the recompute.
 
-    Runs after block swap so the swapped-out trailing blocks are known: they
-    always stay checkpointed (see partial_checkpoint_blocks). Low VRAM keeps
-    every block checkpointed.
+    ``grad_checkpoint_skip_pct`` is the upper limit; how many blocks really skip it is measured
+    against the free VRAM while training (see checkpoint_fit). Runs after block swap so the
+    swapped-out trailing blocks are known: they always stay checkpointed (see
+    partial_checkpoint_blocks). Low VRAM keeps every block checkpointed.
     """
     args = ctx.args
     if not (getattr(args, "grad_checkpoint", False) and getattr(args, "grad_checkpoint_partial", False)):
         return
-    if getattr(args, "low_vram", False) or ctx.family.spec.family_id != "anima":
+    if getattr(args, "low_vram", False) or "partial_checkpoint" not in ctx.family.spec.capabilities:
         return
-    from training.families.anima.forward import partial_checkpoint_blocks
+    from training.checkpoint_fit import CheckpointFit, partial_checkpoint_blocks
 
+    # Several forwards share one backward, or every pack has its own layout: what one forward
+    # costs can't be measured there
+    blocked = [name for name in ("navit_packing", "leap_enabled", "dop_enabled", "sra_enabled")
+               if getattr(args, name, False)]
+    if blocked:
+        logger.info("partial checkpointing is off together with %s: every block stays checkpointed", ", ".join(blocked))
+        return
     total = len(ctx.model.blocks)
     swapped = ctx.block_swap.num_swap if ctx.block_swap is not None else 0
-    skip = partial_checkpoint_blocks(total, getattr(args, "grad_checkpoint_skip_pct", 0), swapped)
-    ctx.model.checkpoint_skip_blocks = skip
-    logger.info("partial checkpointing: %d of %d blocks without checkpointing (%d swapped to RAM)",
-                skip, total, swapped)
+    limit = partial_checkpoint_blocks(total, getattr(args, "grad_checkpoint_skip_pct", 0), swapped)
+    if limit <= 0:
+        return
+    ctx.checkpoint_fit = CheckpointFit(ctx.model, limit, ctx.device)
+    logger.info("partial checkpointing: up to %d of %d blocks without checkpointing, as many as fit into the free VRAM",
+                limit, total)
+
+
+def _setup_block_compile(ctx: TrainingContext) -> None:
+    """torch.compile for the DiT blocks (compile_blocks).
+
+    Last step of the model setup: the compiled code captures the injected LoRA forwards.
+    """
+    from training.block_compile import compile_blocks, compile_requested
+
+    if compile_requested(ctx.args, ctx.family):
+        compile_blocks(ctx.model)
 
 
 def _inject_adapter(ctx: TrainingContext) -> None:
@@ -269,6 +296,7 @@ def _inject_adapter(ctx: TrainingContext) -> None:
 
     _setup_block_swap(ctx)
     _setup_partial_checkpoint(ctx)
+    _setup_block_compile(ctx)
 
     if getattr(args, "sra_enabled", False):
         from training.families.anima.sra_align import SRAAligner

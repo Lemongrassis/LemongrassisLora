@@ -1,9 +1,9 @@
 """/api/queue request BaseModels (extracted from server.py in PR-6 commit 6)."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class EnqueueRequest(BaseModel):
@@ -34,6 +34,14 @@ class ExportOutputsBody(BaseModel):
 
 class DeleteOutputsBody(BaseModel):
     files: list[str]
+
+
+class ExtendTaskBody(BaseModel):
+    """POST /api/queue/{task_id}/extend -- continue a train task from its recovery
+    point for `amount` more epochs or steps at a constant `learning_rate`."""
+    mode: Literal["epochs", "steps"]
+    amount: int = Field(..., ge=1, le=1_000_000)
+    learning_rate: float = Field(..., gt=0, le=10)
 
 
 class TaskNoteBody(BaseModel):

@@ -7,6 +7,7 @@ publishes the whole state to SSE subscribers (replaces the frontend's 1Hz pollin
 """
 from __future__ import annotations
 
+import codecs
 import json
 import re
 import threading
@@ -45,6 +46,8 @@ class LogTailer:
         # across restarts must not replay the previous run's lines and events)
         self._offset = max(0, int(start_offset))
         self._buffer = ""
+        # Keeps half of a multi-byte letter until the rest of it is written
+        self._decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
 
     def start(self) -> None:
         if self._thread:
@@ -89,7 +92,7 @@ class LogTailer:
             if not chunk:
                 return
             self._offset += len(chunk)
-        raw = chunk.decode("utf-8", errors="replace")
+        raw = self._decode(chunk)
         # Strip ANSI CSI escapes + NUL bytes (a side effect of C++ libraries like onnxruntime
         # writing directly to fd 2)
         cleaned = _ANSI_CSI_RE.sub("", raw).replace("\x00", "")
@@ -109,9 +112,8 @@ class MonitorStatePoller:
     losses/lr arrays were retransmitted in full at every step -- a single push for a 2000-step
     training run could be ~200KB). That's O(N^2) waste over a WAN in cloud deployments.
 
-    New design: the poller keeps last_step / last_loss_count / last_lr_count /
-    last_optimizer_metrics_count / last_sample_count, and each time only packages "what's new
-    since the last publish" into a delta:
+    New design: the poller remembers the step and, per list, the length and last item it
+    pushed, and each time only packages "what's new since the last publish" into a delta:
 
         {
           "step": 234, "total_steps": 2000,
@@ -151,10 +153,7 @@ class MonitorStatePoller:
 
         # Incremental tracking
         self._last_step: int = -1
-        self._last_loss_count: int = 0
-        self._last_lr_count: int = 0
-        self._last_optimizer_metrics_count: int = 0
-        self._last_sample_count: int = 0
+        self._last_items: dict[str, tuple[int, Any]] = {}  # list name -> (length, last item)
         self._last_config: dict[str, Any] | None = None
 
     def start(self) -> None:
@@ -186,11 +185,34 @@ class MonitorStatePoller:
         except Exception:
             pass
 
+    def _appended(self, name: str, items: list[Any]) -> list[Any]:
+        """Items added since the last push.
+
+        The trainer caps every list (50 samples, 50 000 points) by dropping the oldest entries,
+        so once the cap is reached the length stops growing and can't mark the position on its
+        own: find the last pushed item instead.
+        """
+        count, last = self._last_items.get(name, (0, None))
+        if count == 0:
+            return items
+        if len(items) >= count and items[count - 1] == last:
+            return items[count:]
+        for index in range(len(items) - 1, -1, -1):
+            if items[index] == last:
+                return items[index + 1:]
+        return items if len(items) >= count else []
+
     def _check_once(self, *, force: bool = False) -> None:
         if not self._path.exists():
             return
         mtime = self._path.stat().st_mtime
         if mtime <= self._last_mtime:
+            return
+        # -- throttle: bail out before the min publish interval, check again next round
+        # (picking up anything accumulated meanwhile). Before the read: the change must stay
+        # unseen, or the last points of a finished run would never be pushed --
+        now = time.time()
+        if not force and (now - self._last_publish_at) < self._min_pub:
             return
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
@@ -198,12 +220,6 @@ class MonitorStatePoller:
             # Half-written JSON / temporarily locked -> try again next round
             return
         self._last_mtime = mtime
-
-        # -- throttle: bail out before the min publish interval, check again next round
-        # (picking up anything accumulated meanwhile) --
-        now = time.time()
-        if not force and (now - self._last_publish_at) < self._min_pub:
-            return
 
         # -- compute the delta --
         step = int(data.get("step", 0) or 0)
@@ -213,10 +229,10 @@ class MonitorStatePoller:
         samples = data.get("samples") or []
         config = data.get("config") or {}
 
-        appended_losses = losses[self._last_loss_count:]
-        appended_lr = lr_hist[self._last_lr_count:]
-        appended_optimizer_metrics = optimizer_metrics[self._last_optimizer_metrics_count:]
-        appended_samples = samples[self._last_sample_count:]
+        appended_losses = self._appended("losses", losses)
+        appended_lr = self._appended("lr", lr_hist)
+        appended_optimizer_metrics = self._appended("optimizer_metrics", optimizer_metrics)
+        appended_samples = self._appended("samples", samples)
         config_changed = config != self._last_config
 
         has_progress = (
@@ -247,10 +263,9 @@ class MonitorStatePoller:
 
         # Push + advance the cursor
         self._last_step = step
-        self._last_loss_count = len(losses)
-        self._last_lr_count = len(lr_hist)
-        self._last_optimizer_metrics_count = len(optimizer_metrics)
-        self._last_sample_count = len(samples)
+        for name, items in (("losses", losses), ("lr", lr_hist),
+                            ("optimizer_metrics", optimizer_metrics), ("samples", samples)):
+            self._last_items[name] = (len(items), items[-1] if items else None)
         self._last_config = config
         self._last_publish_at = now
 

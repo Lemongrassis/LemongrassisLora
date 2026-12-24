@@ -118,7 +118,7 @@ class ModelSpec:
 #: Capability vocabulary (03 Sec 2.4). Adding a word is free; removing/changing
 #: the meaning of one needs 04-synthesis review.
 KNOWN_CAPABILITIES = frozenset({
-    "navit", "sra", "leap", "compile_blocks",
+    "navit", "sra", "leap", "compile_blocks", "partial_checkpoint",
     "caption_tag_ops", "online_text", "text_cache", "masked_loss",
     "block_swap",
 })

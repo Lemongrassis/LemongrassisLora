@@ -32,7 +32,9 @@ def helper_module():
 
 
 @pytest.mark.parametrize("major,expected_tag", [
-    (596, "cu128"),  # driver a user actually tested
+    (621, "cu132"),
+    (595, "cu132"),  # boundary
+    (594, "cu128"),  # just below the boundary
     (570, "cu128"),
     (555, "cu128"),  # boundary
     (554, "cu126"),  # just below the boundary

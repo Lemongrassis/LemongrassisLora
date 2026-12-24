@@ -295,7 +295,7 @@ The following field defaults changed. **Old presets that explicitly set a value 
 
 ### `--torch=<tag>` forces a specific PyTorch CUDA build
 
-`./studio.sh --torch=cu128` (also supports `--torch=cu126 / cu124 / cu118 / cpu`)
+`./studio.sh --torch=cu132` (also supports `--torch=cu128 / cu126 / cu124 / cu118 / cpu`)
 
 Useful for: **CPU-only rented machines with a pre-installed GPU torch build**, so you don't need to reinstall once you switch to a GPU instance. Ctrl+C skips this install; the marker file is kept around to retry on the next launch.
 

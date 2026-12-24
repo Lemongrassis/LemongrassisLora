@@ -25,6 +25,7 @@ from .routers import (
     browse,
     client_errors,
     data_exports,
+    disk_usage,
     datasets as datasets_router,
     events_sse,
     generate,
@@ -104,6 +105,7 @@ app.include_router(installs.router)
 # studio_data migration + unified model source management (#446). This fork
 # does not include the system router (self-update).
 app.include_router(studio_data.router)
+app.include_router(disk_usage.router)
 app.include_router(models_storage.router)
 # PR-6 commit 5: generate router (8 routes: image generation + daemon status + TAEFlux)
 app.include_router(generate.router)

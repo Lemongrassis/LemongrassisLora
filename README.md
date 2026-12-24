@@ -136,7 +136,7 @@ python -m studio dev          # dev mode: Vite :5173 + uvicorn :8765 --reload
 python -m studio build        # build the UI only
 python -m studio test         # pytest + vitest
 
-studio.bat --torch=cu128      # force a specific PyTorch build
+studio.bat --torch=cu132      # force a specific PyTorch build
 studio.bat --reinstall        # recreate venv (studio_data is kept)
 LemongrassisLora.exe --check  # diagnostics: Python, venv, GPU, cache paths
 

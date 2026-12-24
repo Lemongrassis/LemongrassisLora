@@ -489,7 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reinstall", action="store_true",
                    help="delete venv/ and rebuild it (studio_data/ is kept)")
     p.add_argument("--torch", metavar="TAG", dest="torch_tag",
-                   help="force a PyTorch CUDA build (cu128/cu126/cu124/cu118/cpu)")
+                   help="force a PyTorch CUDA build (cu132/cu128/cu126/cu124/cu118/cpu)")
     p.add_argument("--check", action="store_true",
                    help="report what the launcher found (folder, Python, venv, GPU) and exit")
     return p

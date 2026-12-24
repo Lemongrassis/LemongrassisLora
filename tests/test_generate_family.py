@@ -11,22 +11,20 @@ from studio.services.models.families import get_assets
 def test_generate_config_family_sampler_whitelist():
     GenerateConfig(model_family="krea2", sampler_name="euler",
                    scheduler="simple")
-    with pytest.raises(ValueError, match="er_sde"):
-        GenerateConfig(model_family="krea2", sampler_name="er_sde",
+    GenerateConfig(model_family="krea2", sampler_name="er_sde", scheduler="sgm_uniform")
+    with pytest.raises(ValueError, match="dpmpp_3m_sde"):
+        GenerateConfig(model_family="krea2", sampler_name="dpmpp_3m_sde",
                        scheduler="simple")
     with pytest.raises(ValueError, match="euler"):
         GenerateConfig(model_family="anima", sampler_name="euler")
-    with pytest.raises(ValueError, match="sgm_uniform"):
-        GenerateConfig(model_family="krea2", sampler_name="euler",
-                       scheduler="sgm_uniform")
 
 
 def test_reg_config_family_sampler_whitelist():
     RegAiConfig(model_family="krea2", sampler_name="euler",
                 scheduler="simple")
-    with pytest.raises(ValueError, match="sgm_uniform"):
-        RegAiConfig(model_family="krea2", sampler_name="euler",
-                    scheduler="sgm_uniform")
+    with pytest.raises(ValueError, match="dpmpp_3m_sde"):
+        RegAiConfig(model_family="krea2", sampler_name="dpmpp_3m_sde",
+                    scheduler="simple")
 
 
 def test_generate_config_carries_family_and_distilled_to_daemon():

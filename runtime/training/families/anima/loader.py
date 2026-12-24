@@ -225,7 +225,13 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
         rope_t_extrapolation_ratio=1.0,
     )
 
-    model = Anima(**config)
+    # Parameters start empty and take over the checkpoint tensors as they are: filling 2 billion
+    # numbers at random in fp32 first took longer than reading the file, and twice its RAM.
+    # Buffers (RoPE tables) are computed for real by the constructor.
+    from accelerate import init_empty_weights
+
+    with init_empty_weights():
+        model = Anima(**config)
 
     # load the weights
     sd = _load_safetensors_state_dict(Path(transformer_path))
@@ -236,7 +242,7 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
         k: v for k, v in sd.items()
         if not ("pos_embedder." in k and k.rsplit(".", 1)[-1] in ("seq", "dim_spatial_range", "dim_temporal_range"))
     }
-    info = _load_weights_best_effort(model, sd, label="Transformer")
+    info = _load_weights_best_effort(model, sd, label="Transformer", assign=True)
 
     # If the checkpoint has no llm_adapter weights at all, a random init would scramble the cross-attn conditioning, so disabling it is safer
     has_llm_adapter = any("llm_adapter" in k for k in sd.keys())
@@ -246,6 +252,10 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
             logger.warning("Checkpoint has no llm_adapter weights: llm_adapter disabled (falling back to using Qwen embeddings directly)")
         except Exception:
             pass
+    left = [name for name, param in model.named_parameters() if param.is_meta]
+    if left:
+        raise RuntimeError(f"The checkpoint is incomplete, no weights for: {', '.join(left[:8])}")
+    del sd
     if blocks_to_swap > 0:
         place_model_for_block_swap(model, device, dtype, blocks_to_swap)
     else:

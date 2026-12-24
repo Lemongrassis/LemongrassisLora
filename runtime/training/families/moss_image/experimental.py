@@ -315,10 +315,6 @@ class BlockModulationHandle:
         return self._module.detach()
 
 
-def has_block_modulation(keys) -> bool:
-    return any(k.startswith(BLOCK_MOD_PREFIX) for k in keys)
-
-
 def attach_block_modulation_from_state_dict(model: nn.Module, sd: dict[str, torch.Tensor],
                                             multiplier: Callable[[], float]) -> BlockModulation:
     device = next(model.parameters()).device

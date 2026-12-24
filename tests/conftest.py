@@ -10,8 +10,11 @@ and workers/_base.worker_main from actually installing setup_logging when trigge
 tests (avoids polluting caplog + avoids writing real studio_data/logs/). See the fixture
 docstring for details."""
 from __future__ import annotations
+import atexit
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -21,6 +24,14 @@ for _p in (REPO_ROOT, REPO_ROOT / "runtime"):
     _ps = str(_p)
     if _ps not in sys.path:
         sys.path.insert(0, _ps)
+
+# Tests must never see the user's real studio_data: it holds the projects, the queue
+# database and secrets.json, whose per-type model folders can point into a ComfyUI
+# install (delete_asset tests would then delete real weights). studio.infrastructure.paths
+# resolves the location once at import, so this has to happen before any studio import.
+_TEST_STUDIO_DATA = tempfile.mkdtemp(prefix="studio_data_tests_")
+os.environ["ALS_STUDIO_DATA"] = _TEST_STUDIO_DATA
+atexit.register(shutil.rmtree, _TEST_STUDIO_DATA, ignore_errors=True)
 
 
 @pytest.fixture(scope="session", autouse=True)
