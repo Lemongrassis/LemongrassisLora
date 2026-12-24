@@ -27,9 +27,13 @@ interface Ingredient {
   /** Where it came from, for the second line ("project · version", "upload"). */
   origin: string
   weight: number
+  /** Training step (or epoch) the file was saved at; unknown = after all others. */
+  at?: number
 }
 
-type Method = 'average' | 'sum'
+/** `steps`: exponential average over the saved steps of one run (post-hoc EMA). */
+type Method = 'average' | 'sum' | 'steps'
+const SMOOTHING = { min: 0.5, max: 0.95, step: 0.05, default: 0.8 }
 
 function fmtSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—'
@@ -45,12 +49,32 @@ function basename(p: string): string {
 /** Weights as the merge will actually apply them. Mirrors
  *  `studio/services/soup.normalize_weights` so this preview cannot disagree
  *  with the file that gets written. */
-function effectiveWeights(items: Ingredient[], method: Method): number[] {
+function effectiveWeights(items: Ingredient[], method: Method, smoothing: number): number[] {
+  if (method === 'steps') return stepWeights(items, smoothing)
   const raw = items.map((i) => i.weight)
   if (method === 'sum') return raw
   const total = raw.reduce((a, b) => a + b, 0)
   if (Math.abs(total) < 1e-9) return raw.map(() => 0)
   return raw.map((w) => w / total)
+}
+
+/** What an EMA running along with training would have given each saved step: walking from the
+ *  first file to the last, keep `smoothing` of the average and take the rest from the next file. */
+function stepWeights(items: Ingredient[], smoothing: number): number[] {
+  const last = items.length - 1
+  const out = items.map(() => 0)
+  items
+    .map((ing, index) => ({ index, at: ing.at ?? stepOf(ing.label) ?? Infinity }))
+    .sort((a, b) => (a.at === b.at ? a.index - b.index : a.at - b.at))
+    .forEach(({ index }, order) => {
+      out[index] = (order === 0 ? 1 : 1 - smoothing) * smoothing ** (last - order)
+    })
+  return out
+}
+
+function stepOf(name: string): number | undefined {
+  const found = /(?:step|epoch)[_ -]?(\d+)/i.exec(name)
+  return found ? Number(found[1]) : undefined
 }
 
 export default function SoupPage() {
@@ -61,6 +85,7 @@ export default function SoupPage() {
 
   const [items, setItems] = useState<Ingredient[]>([])
   const [method, setMethod] = useState<Method>('average')
+  const [smoothing, setSmoothing] = useState(SMOOTHING.default)
   const [name, setName] = useState('')
   const [verdict, setVerdict] = useState<SoupCompatibility | null>(null)
   const [checking, setChecking] = useState(false)
@@ -100,11 +125,16 @@ export default function SoupPage() {
     return () => { alive = false }
   }, [pathKey])
 
-  const eff = useMemo(() => effectiveWeights(items, method), [items, method])
+  const eff = useMemo(() => effectiveWeights(items, method, smoothing), [items, method, smoothing])
   const canMerge = items.length >= 2 && !!verdict?.ok && !merging && !checking
 
   const add = (ing: Ingredient) => {
     setItems((arr) => (arr.some((i) => i.path === ing.path) ? arr : [...arr, ing]))
+    setResult(null)
+  }
+  const addRun = (run: Ingredient[]) => {
+    setItems((arr) => [...arr, ...run.filter((ing) => !arr.some((i) => i.path === ing.path))])
+    setMethod('steps')
     setResult(null)
   }
   const remove = (path: string) => {
@@ -144,9 +174,9 @@ export default function SoupPage() {
     setMerging(true)
     try {
       const r = await api.mergeSoup({
-        inputs: items.map((i) => ({ path: i.path, weight: i.weight })),
+        inputs: items.map((i, idx) => ({ path: i.path, weight: method === 'steps' ? eff[idx] : i.weight })),
         name: outName,
-        method,
+        method: method === 'steps' ? 'average' : method,
       })
       setResult(r)
       toast(t('soup.merged', { name: r.name }), 'success')
@@ -200,7 +230,7 @@ export default function SoupPage() {
                 <div className="ds-card-sub">
                   {items.length === 0
                     ? t('soup.emptyBody')
-                    : t(method === 'average' ? 'soup.potSubAverage' : 'soup.potSubSum', { count: items.length })}
+                    : t(method === 'sum' ? 'soup.potSubSum' : 'soup.potSubAverage', { count: items.length })}
                 </div>
               </div>
               <div className="ds-card-tools">
@@ -242,7 +272,7 @@ export default function SoupPage() {
                   <FieldLabel label={t('soup.method')} tip={t(`soup.methodHelp_${method}`)} />
                 </span>
                 <div className="ds-seg">
-                  {(['average', 'sum'] as Method[]).map((m) => (
+                  {(['average', 'steps', 'sum'] as Method[]).map((m) => (
                     <button
                       key={m}
                       type="button"
@@ -257,10 +287,28 @@ export default function SoupPage() {
                 <span style={{ flex: 1 }} />
                 {items.length > 0 && (
                   <span className="ds-badge ds-mute">
-                    {method === 'average' ? t('soup.sumAverage') : t('soup.sumRaw', { sum: sumWeights.toFixed(2) })}
+                    {method === 'sum' ? t('soup.sumRaw', { sum: sumWeights.toFixed(2) }) : t('soup.sumAverage')}
                   </span>
                 )}
               </div>
+              {method === 'steps' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <span className="ds-cap" style={{ width: 104, flex: 'none' }}>
+                    <FieldLabel label={t('soup.smoothing')} tip={t('soup.smoothingHelp')} />
+                  </span>
+                  <input
+                    type="range" className="ds-range" style={{
+                      flex: 1, '--p': `${((smoothing - SMOOTHING.min) / (SMOOTHING.max - SMOOTHING.min)) * 100}%`,
+                    } as React.CSSProperties}
+                    min={SMOOTHING.min} max={SMOOTHING.max} step={SMOOTHING.step} value={smoothing}
+                    onChange={(e) => setSmoothing(Number(e.target.value))}
+                    aria-label={t('soup.smoothing')}
+                  />
+                  <span className="ds-ctl-note" style={{ flex: 'none' }}>
+                    {smoothing.toFixed(2)}, {t('soup.smoothingSpan', { count: Math.round(1 / (1 - smoothing)) })}
+                  </span>
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                 <span className="ds-cap" style={{ width: 104, flex: 'none' }}>{t('soup.outputName')}</span>
                 <input
@@ -345,6 +393,7 @@ export default function SoupPage() {
           outputs={outputs}
           chosen={new Set(items.map((i) => i.path))}
           onPick={add}
+          onPickRun={addRun}
           onClose={() => setPickerOpen(false)}
           onUploadsChanged={refreshSources}
         />
@@ -384,10 +433,10 @@ function IngredientRow({ ing, info, share, method, onWeight, onRemove }: {
         {/* The share is what the merge really applies — in average mode a weight
             of 1 next to a weight of 3 means 25%, not 100%. */}
         <span className="ds-cell-key">
-          {[ing.origin, net].filter(Boolean).join(', ')}, <span>{method === 'average' ? `${Math.round(share * 100)}%` : `×${share.toFixed(2)}`}</span>
+          {[ing.origin, net].filter(Boolean).join(', ')}, <span>{method === 'sum' ? `×${share.toFixed(2)}` : `${share < 0.01 ? '<1' : Math.round(share * 100)}%`}</span>
         </span>
       </span>
-      <span style={{ width: 170, display: 'flex', alignItems: 'center', gap: 9 }}>
+      {method !== 'steps' && <span style={{ width: 170, display: 'flex', alignItems: 'center', gap: 9 }}>
         <input
           type="range"
           className="ds-range"
@@ -406,7 +455,7 @@ function IngredientRow({ ing, info, share, method, onWeight, onRemove }: {
           className="ds-mono"
           style={{ width: 42, fontSize: 11.5, textAlign: 'right', border: 0, background: 'transparent', padding: 0, outline: 'none' }}
         />
-      </span>
+      </span>}
       <button type="button" className="ds-kebab" onClick={onRemove} aria-label={t('common.delete')} title={t('common.delete')}>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
       </button>
@@ -437,11 +486,12 @@ function Verdict({ verdict, checking, count }: {
 }
 
 /** Modal picker: project checkpoints (grouped by version), uploads, past soups. */
-function SourcePicker({ uploads, outputs, chosen, onPick, onClose, onUploadsChanged }: {
+function SourcePicker({ uploads, outputs, chosen, onPick, onPickRun, onClose, onUploadsChanged }: {
   uploads: SoupFile[]
   outputs: SoupFile[]
   chosen: Set<string>
   onPick: (i: Ingredient) => void
+  onPickRun: (run: Ingredient[]) => void
   onClose: () => void
   onUploadsChanged: () => Promise<void>
 }) {
@@ -474,6 +524,17 @@ function SourcePicker({ uploads, outputs, chosen, onPick, onClose, onUploadsChan
 
   const project = projects.find((p) => p.id === projectId)
   const pick = (ing: Ingredient) => { onPick(ing); onClose() }
+
+  /** Every saved step of a version (epochs when it has no steps); files EMA already averaged stay out. */
+  const runOf = (g: VersionCkptGroup<LoraCkpt>): Ingredient[] => {
+    const plain = g.items.filter((c) => !/_ema\.safetensors$/i.test(c.path))
+    const steps = plain.filter((c) => c.kind === 'step')
+    return (steps.length > 1 ? steps : plain.filter((c) => c.kind === 'epoch'))
+      .sort((a, b) => a.value - b.value)
+      .map((c) => ({
+        path: c.path, label: basename(c.path), origin: `${project?.title ?? ''}, ${g.label}`, weight: 1, at: c.value,
+      }))
+  }
 
   const removeUpload = async (file: SoupFile) => {
     try {
@@ -519,7 +580,15 @@ function SourcePicker({ uploads, outputs, chosen, onPick, onClose, onUploadsChan
             {loading && <p className="m-0 text-xs text-fg-muted">{t('common.loading')}</p>}
             {!loading && groups.map((g) => (
               <div key={g.version_id} className="flex flex-col gap-1">
-                <div className="ds-cap mt-2">{g.label}</div>
+                <div className="flex items-center gap-2 mt-2">
+                  <span className="ds-cap" style={{ flex: 1 }}>{g.label}</span>
+                  {runOf(g).length > 1 && (
+                    <button
+                      type="button" className="ds-ctl ds-ghost" style={{ height: 26 }}
+                      onClick={() => { onPickRun(runOf(g)); onClose() }}
+                    >{t('soup.addRun', { count: runOf(g).length })}</button>
+                  )}
+                </div>
                 {g.items.length === 0 && (
                   <p className="m-0 text-xs text-fg-muted">{t('soup.noCheckpoints')}</p>
                 )}

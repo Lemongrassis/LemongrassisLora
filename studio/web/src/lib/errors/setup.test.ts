@@ -77,7 +77,7 @@ describe('installGlobalErrorHandlers', () => {
 
   it('registers window error + unhandledrejection listeners', () => {
     installGlobalErrorHandlers()
-    const events = addSpy.mock.calls.map((c) => c[0])
+    const events = addSpy.mock.calls.map((c: unknown[]) => c[0])
     expect(events).toContain('error')
     expect(events).toContain('unhandledrejection')
   })
@@ -91,7 +91,7 @@ describe('installGlobalErrorHandlers', () => {
 
   it('window error handler reports with stack/source/line', () => {
     installGlobalErrorHandlers()
-    const errHandler = addSpy.mock.calls.find((c) => c[0] === 'error')?.[1]
+    const errHandler = addSpy.mock.calls.find((c: unknown[]) => c[0] === 'error')?.[1]
     expect(errHandler).toBeTypeOf('function')
 
     const err = new Error('boom')
@@ -115,7 +115,7 @@ describe('installGlobalErrorHandlers', () => {
 
   it('unhandledrejection handler reports with Error reason', () => {
     installGlobalErrorHandlers()
-    const rejHandler = addSpy.mock.calls.find((c) => c[0] === 'unhandledrejection')?.[1]
+    const rejHandler = addSpy.mock.calls.find((c: unknown[]) => c[0] === 'unhandledrejection')?.[1]
 
     const reason = new Error('promise died')
     const ev = { reason } as unknown as PromiseRejectionEvent
@@ -129,7 +129,7 @@ describe('installGlobalErrorHandlers', () => {
 
   it('unhandledrejection handler stringifies non-Error reason', () => {
     installGlobalErrorHandlers()
-    const rejHandler = addSpy.mock.calls.find((c) => c[0] === 'unhandledrejection')?.[1]
+    const rejHandler = addSpy.mock.calls.find((c: unknown[]) => c[0] === 'unhandledrejection')?.[1]
     ;(rejHandler as (e: PromiseRejectionEvent) => void)({
       reason: { code: 42, detail: 'plain object' },
     } as unknown as PromiseRejectionEvent)

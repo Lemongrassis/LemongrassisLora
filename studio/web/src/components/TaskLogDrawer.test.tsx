@@ -27,7 +27,7 @@ describe('TaskLogDrawer (issue #251)', () => {
       'aria-expanded',
       'true',
     )
-    expect(screen.getByTestId('log-drawer-body')).toHaveStyle({ height: '40vh' })
+    expect(screen.getByTestId('log-drawer-body').style.height).toBe('40vh')
     expect(screen.getByText(/line a\s+line b/)).toBeInTheDocument()
   })
 

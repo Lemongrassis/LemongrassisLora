@@ -1,4 +1,3 @@
-import type { TFunction } from 'i18next'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useOutletContext } from 'react-router-dom'
@@ -33,6 +32,7 @@ import { useMonitorProgress } from '../../../lib/useMonitorProgress'
 import type { SaveStatus } from '../../../lib/SettingsData'
 import { useToast } from '../../../components/Toast'
 import { useSettingsDrawer } from '../../../lib/SettingsDrawer'
+import { formatDuration } from '../../../lib/duration'
 import {
   PRESET_NAME_RE,
   defaultsFromSchema,
@@ -1176,6 +1176,7 @@ function useTrainStats(projectId: number, activeVersion: Version | null, reg: Re
     config?.navit_pack_ffd_window,
     config?.navit_drop_last,
     config?.navit_native_over_budget,
+    config?.navit_native_target_area,
     config?.seed,
     reg?.exists,
     reg && reg.exists ? reg.files.length : 0,
@@ -1239,17 +1240,6 @@ function useTrainStats(projectId: number, activeVersion: Version | null, reg: Re
     bs, ga, epochs, maxSteps, navitOn, navitEst, stepsPerEpoch, naturalTotal, finalTotal,
     maxStepsTruncates, dist, estimate, reg,
   }
-}
-
-/** Seconds → a short human duration. Deliberately coarse: an estimate that
- *  prints "2h 14m 07s" pretends to a precision it does not have. */
-function formatDuration(seconds: number, t: TFunction): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '—'
-  const h = Math.floor(seconds / 3600)
-  const m = Math.round((seconds % 3600) / 60)
-  if (h > 0) return m > 0 ? t('train.durHM', { h, m }) : t('train.durH', { h })
-  if (m > 0) return t('train.durM', { m })
-  return t('train.durS', { s: Math.round(seconds) })
 }
 
 function gib(bytes: number | null): number | null {

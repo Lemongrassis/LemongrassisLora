@@ -7,6 +7,7 @@ import {
 import { HoldQueueModal, type HoldDecision } from '../components/HoldQueueModal'
 import { PauseConfirmModal } from '../components/PauseConfirmModal'
 import { PauseProgressModal } from '../components/PauseProgressModal'
+import { ExtendTaskModal } from '../components/ExtendTaskModal'
 import TaskSampleStrip from '../components/TaskSampleStrip'
 import { useDialog } from '../components/Dialog'
 import { useToast } from '../components/Toast'
@@ -85,6 +86,8 @@ export default function QueuePage() {
   const [pausingTaskId, setPausingTaskId] = useState<number | null>(null)
   // ADR 0006 Addendum 1 §UI: confirm modal comes before PauseProgressModal.
   const [pauseConfirmTaskId, setPauseConfirmTaskId] = useState<number | null>(null)
+  // Extend training dialog target (null = closed).
+  const [extendTask, setExtendTask] = useState<Task | null>(null)
 
   // Data tasks (download / preprocess / tagging / reg build / eval): same task
   // table, resource_class=data.
@@ -401,6 +404,7 @@ export default function QueuePage() {
       ...(task.status === 'running' && task.is_pausable
         ? [{ label: t('queue.pause'), onSelect: () => setPauseConfirmTaskId(task.id), disabled: pausingTaskId !== null }]
         : []),
+      ...(task.is_extendable ? [{ label: t('queue.extend.menu'), onSelect: () => setExtendTask(task) }] : []),
       ...(terminal && task.is_resumable ? [{ label: t('queue.retry'), onSelect: () => void retryTask(task) }] : []),
       ...(!terminal ? [{ label: t('queue.cancelPaused'), tone: 'err' as const, onSelect: () => void cancelTask(task), disabled: busy }] : []),
       ...(terminal ? [{ label: t('queue.delete'), tone: 'err' as const, onSelect: () => void deleteTask(task) }] : []),
@@ -659,6 +663,14 @@ export default function QueuePage() {
       )}
 
       {/* ADR Addendum 1 §UI: pause confirm modal -- calls the API only after the user acknowledges what it means. */}
+      {extendTask && (
+        <ExtendTaskModal
+          task={extendTask}
+          onClose={() => setExtendTask(null)}
+          onDone={() => { setExtendTask(null); void reload() }}
+        />
+      )}
+
       {pauseConfirmTaskId !== null && (
         <PauseConfirmModal
           onCancel={() => setPauseConfirmTaskId(null)}

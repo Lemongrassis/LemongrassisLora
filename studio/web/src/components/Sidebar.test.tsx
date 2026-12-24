@@ -17,7 +17,6 @@ function renderAt(path: string, sticky: SelectedProjectValue | null = null) {
   return render(
     <MemoryRouter
       initialEntries={[path]}
-      future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
     >
       <ToastProvider>
         <DialogProvider>
@@ -55,7 +54,6 @@ function renderLive(path: string, ctx: ProjectCtxValue) {
   return render(
     <MemoryRouter
       initialEntries={[path]}
-      future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
     >
       <ToastProvider>
         <DialogProvider>

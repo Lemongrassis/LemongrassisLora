@@ -91,6 +91,8 @@
     "offline": "offline"
   },
   "topbar": {
+    "unitStep": "step",
+    "unitEpoch": "epoch",
     "search": "Search (⌘K)",
     "searchAriaLabel": "Search",
     "newVersion": "New version {{tag}} available",
@@ -342,6 +344,9 @@
   "schema": {
     "fieldCount": "{{n}} items",
     "labels": {
+      "bucket_no_upscale": "Never Enlarge Images",
+      "moss_caption_type_weights": "Caption Type Weights",
+      "moss_stage_shares": "MOSS Stage Shares",
       "train_norm": "Train normalization",
       "int8_train_matmul": "INT8 matmul",
       "sample_base": "Model",
@@ -379,6 +384,7 @@
       "moss_caption_variations": "MOSS Caption Variations",
       "moss_caption_keep_tags": "Tags Kept in Place",
       "moss_caption_tag_dropout": "Tag Dropout per Variation",
+      "moss_caption_variation_mode": "Variation Mode",
       "moss_gaussian_init": "Gaussian Down Init (MOSS)",
       "muon_momentum": "Muon momentum",
       "muon_ns_steps": "Muon adjustment iterations",
@@ -390,7 +396,10 @@
       "optimizer_args": "name=value, one per line",
       "lora_dora_axis": "DoRA axis",
       "lora_dora_compute": "DoRA compute",
-      "lora_train_adaln": "Train adaLN modulation"
+      "lora_exclude_blocks": "Exclude blocks",
+      "lora_train_adaln": "Train adaLN modulation",
+      "compile_blocks": "Compile blocks (faster steps)",
+      "save_state_keep_last": "Keep last states"
     },
     "subgroups": {
       "loraMain": "Network parameters",
@@ -525,6 +534,7 @@
       },
       "timestep_sampling": {
         "moss_logit_normal": "MOSS Logit Normal",
+        "moss_staged": "MOSS staged (4 noise stages)",
         "moss_truncated_logit_normal": "MOSS official (truncated logit-normal)"
       },
       "transformer_quantization": {
@@ -580,7 +590,7 @@
       "tone_anchor": "Not supported with Leap or NaViT packing: they use their own loss paths",
       "moss_image_tokens_only": "Not supported with Riemannian, NaViT packing or DoRA: needs the LyCORIS bypass forward on one image sequence",
       "moss_block_norms": "Norm training works with LoRA, LoKr and LoHa; not with OrthoLoRA, T-LoRA or Riemannian",
-      "lora_fp32": "Available for MOSS and Anima with LoRA, LoKr and LoHa; not with OrthoLoRA, T-LoRA or Riemannian",
+      "lora_fp32": "Available for MOSS, Anima and Krea2 with LoRA, LoKr and LoHa; not with OrthoLoRA, T-LoRA or Riemannian",
       "moss_svd_init": "Works with plain LoRA on a BF16 or ConvRot INT8 base",
       "use_stochastic_rounding": "Works with SinkGD on BF16 weights: FP32 weights don't need rounding",
       "moss_gaussian_init": "Works with plain LoRA and can't be combined with weight_svd init",
@@ -593,9 +603,13 @@
       "optimizer_type": "Riemann LoRA requires Riemannion. Other adapter types require another optimizer.",
       "ema_enabled": "Weight EMA does not yet support Riemann LoRA; normal checkpoints remain available.",
       "lora_dora": "DoRA requires unquantized base weights and a compatible adapter; Riemannian and OrthoLoRA are incompatible.",
-      "lora_train_adaln": "adaLN targets are available for Anima with LoRA, LoKr, LoHa or T-LoRA"
+      "lora_train_adaln": "adaLN targets are available for Anima with LoRA, LoKr, LoHa or T-LoRA",
+      "compile_blocks": "NaViT packs differ on every step, so each one would compile again"
     },
     "descriptions": {
+      "bucket_no_upscale": "An image smaller than a resolution tier goes into a smaller bucket instead of being stretched. Tiers that would repeat the same size are skipped for it.",
+      "moss_caption_type_weights": "Weights of tags, long, medium and short text, in this order. Tags and the long text are the caption itself, before and after its first period. The medium and short texts go below it in the .txt, under the lines [medium] and [short].",
+      "moss_stage_shares": "Share of the training spent in each of the 4 noise stages of the MOSS-Image pre-training. Stage 1 mixes noise levels the widest, 2 and 3 lean toward high noise, 4 is the official final distribution.",
       "lora_type": "Adapter algorithm. lora: classic low-rank, general purpose (default); lokr: Kronecker factorization, smallest parameter count; loha: Hadamard product, higher expressiveness but more parameters; ortho: orthogonal parameterization, very few trainable parameters, resists overfitting, suited to small-dataset character/subject training; tlora: rank shrinks as noise increases, built to prevent overfitting in single-/few-image subject personalization",
       "optimizer_type": "Optimizer. adamw is the baseline; adamw8bit keeps AdamW state in 8 bits (about a quarter of the memory, same hyperparameters); automagic adapts per-parameter lr (recommend lr=1e-6); came uses confidence-guided factored second moments (less state VRAM than AdamW, lr at AdamW scale); lion uses ~half the state of AdamW (recommend lr = AdamW lr / 3); muon orthogonalizes matrix updates and uses AdamW for vectors (lr at AdamW scale with the default scaling; also offers Use Riemannian); prodigy / prodigy_plus_schedulefree self-estimate lr (fill 1.0); simplified_ademamix keeps one long momentum of raw gradients mixed with the current gradient (same VRAM as AdamW; lr = AdamW lr × (1 − β1), e.g. 1e-6); soap / soap_sf precondition Adam in the Shampoo eigenbasis (fits faster, lr at AdamW scale; soap_sf requires lr_scheduler none)",
       "train_norm": "Also adjust attention normalization to the dataset. Saves the changes with the LoRA. The count is calculated automatically: 112 weights for Anima 2B. Off by default.",
@@ -646,8 +660,8 @@
       "max_steps": "Maximum steps (0 = unlimited)",
       "batch_size": "Batch size",
       "grad_checkpoint": "Gradient checkpointing (saves VRAM, roughly +1/3 compute)",
-      "grad_checkpoint_partial": "The first blocks keep their activations instead of recomputing them. Faster than full checkpointing, uses more VRAM. The trained weights are the same.",
-      "grad_checkpoint_skip_pct": "Share of DiT blocks run without checkpointing. Higher is faster and uses more VRAM. Anima 2B: 25% = 7 of 28 blocks. Blocks offloaded to RAM stay checkpointed.",
+      "grad_checkpoint_partial": "Blocks that fit into the free VRAM are not computed a second time. The number is found at the start of training and changes when other programs open or close. Faster steps, the trained weights are the same.",
+      "grad_checkpoint_skip_pct": "Upper limit: no more than this share of blocks runs without checkpointing. 100 means as many as fit into the VRAM. Lower it when other programs need the memory. Blocks offloaded to RAM stay checkpointed.",
       "grad_accum": "Gradient accumulation steps (effective batch = batch_size × grad_accum)",
       "learning_rate": "Learning rate. Automagic recommends 1e-6 (auto-applied on switch); Lion recommends AdamW lr / 3; Simplified AdEMAMix recommends AdamW lr × (1 − β1), i.e. 1e-6 at β1=0.99 (auto-applied on switch); Prodigy / PPSF require 1.0",
       "lr_scheduler": "How the learning rate changes over the run. Constant: it stays the same. Cosine: it eases down to the end. Cosine with warmup: a ramp-up first, then a smooth decay. Cosine with warm restarts: decays and restarts, each cycle longer than the last. Cosine with equal cycles: N identical cosine cycles, each can have its own peak. Constant with cosine decay: flat learning rate, then a smooth decay at the end. Polynomial decay: warmup, then (1 − progress)^power down to the floor (power 1 = linear). REX: warmup, then holds near the peak longer than linear and drops sharply at the end. REX with warm restarts (RAWR): several REX cycles with a warmup at the start of each; every next peak is lower by gamma and cycles can grow longer. Prodigy, PPSF, Automagic and SOAP-SF always use Constant.",
@@ -753,6 +767,7 @@
       "moss_caption_variations": "How many versions of each caption to prepare before training. Only the tag list before the first period changes: tags are shuffled and a share is dropped, the text after it stays. Each version is encoded once, and every visit of an image takes the next one. 0 keeps one fixed caption.",
       "moss_caption_keep_tags": "How many tags at the start of the list stay in place and are never dropped. 1 keeps the trigger word.",
       "moss_caption_tag_dropout": "Share of the other tags dropped from each version. At least 3 tags always remain.",
+      "moss_caption_variation_mode": "cycle: only the tag list before the first period varies, at least 3 tags remain, and each image walks through its versions in turn. kohakumoss: as KohakuMoss — the whole caption is a comma list, each tag after the kept ones drops on its own, underscores become spaces, and every visit picks a version at random. types: each version is one kind of caption, drawn by its weights: only tags, or only the long, medium or short text. With 1 variation an image keeps its kind for the whole training.",
       "moss_gaussian_init": "Start LoRA down rows from a normal distribution with std 1 / rank (0.125 at rank 8) instead of the usual small uniform one. The LoRA then acts about 12 times stronger for the same lora_up, so lower the learning rate or use SinkGD. The model is unchanged at step 0 and the file is an ordinary LoRA.",
       "moss_block_modulation": "Give every block its own small offset to the shared per-noise-level shift / scale / gate. Anima has a separate modulation in each block, MOSS shares one; this restores per-depth, per-step control — e.g. richer palette on early steps, darker lines and deeper shadows on late ones. New weights: works in training, training samples and the studio's Generate; ComfyUI ignores them",
       "moss_block_modulation_rank": "Rank of each block's offset. Its input is just the timestep, so 2–8 is enough; it touches every block, so larger ranks can destabilise the model",
@@ -823,6 +838,8 @@
       "navit_drop_last": "Discard the last under-filled pack of each epoch.",
       "navit_native_resolution": "Train each image at its own native size (floor-aligned to 16px) instead of quantizing it into a bucket. Preserves fine texture — which also means it pulls training toward fine detail.",
       "navit_native_over_budget": "What to do with images above the token budget: downscale them, or fail at startup.",
+      "navit_native_target_area": "Largest image area in pixels, as KohakuMoss TARGET_AREA: bigger images are scaled down to it keeping their aspect, smaller ones stay native. 0 = off.",
+      "navit_loss_reduction": "image: each image in a pack counts the same. token: one mean over all image tokens, as KohakuMoss, so bigger images count more.",
       "cache_encode_tiled": "Encode latents tile by tile. Slower, but lets huge images through on a small card.",
       "cache_encode_tile_px": "Tile size in pixels for tiled latent encoding.",
       "cache_encode_tile_overlap": "Tile overlap in pixels. Larger overlap hides seams but costs time.",
@@ -879,7 +896,10 @@
       "optimizer_args": "Extra arguments for the selected optimizer, one name=value per line, e.g. betas=(0.9, 0.99) or eps=1e-6. Values override the optimizer fields on the Training tab. Learning rate and weight decay use their own fields; unknown names stop training at startup.",
       "lora_dora_axis": "DoRA magnitude axis. Output: one magnitude per output row (LyCORIS default); input: one per input column. ComfyUI reads the axis from the file, but for the output axis it normalizes by the base weight rather than the trained one, so input matches generation exactly",
       "lora_dora_compute": "How DoRA is computed in training. LyCORIS: its formula in the adapter's precision; ComfyUI: the ComfyUI formula in BF16 (same eps and rounding), so training samples match ComfyUI generation",
-      "lora_train_adaln": "Also adapt Anima's adaLN modulation layers (shift/scale/gate from the timestep, 168 layers). They carry the tone and contrast of a style"
+      "lora_exclude_blocks": "Anima: DiT block numbers the LoRA leaves untouched (comma-separated). For anima 2.9B, the 12 blocks inserted on top of 2B are 2, 5, 8, 11, 14, 17, 21, 24, 27, 30, 33, 36",
+      "lora_train_adaln": "Also adapt Anima's adaLN modulation layers (shift/scale/gate from the timestep, 168 layers). They carry the tone and contrast of a style",
+      "compile_blocks": "Compiles the transformer blocks. The first steps are slow for a minute or two, every later step is faster. The trained weights are the same. Very short runs skip it. Previews are not compiled.",
+      "save_state_keep_last": "How many saved training states to keep per run; older ones are deleted as new ones are written. 0 keeps all. One state takes 0.5–1.7 GB. The automatic recovery point is not affected."
     },
     "altDescriptions": {
       "timestep_sampling": "[Timestep sampling] Distribution; when InfoNoise is enabled this is the warmup baseline, then adaptive CDF takes over",
@@ -941,7 +961,7 @@
       "navit_native_resolution": "off for style — it pulls training toward fine detail",
       "block_swap_preflight": "on",
       "grad_checkpoint": "on",
-      "grad_checkpoint_skip_pct": "20–40 on 12 GB at 1024",
+      "grad_checkpoint_skip_pct": "100: as many as fit",
       "cache_latents": "on",
       "batch_size": "1 (NaViT ignores it — packs are sized by token budget)",
       "save_every_epochs": "2; raise it if validation eval is on, otherwise scoring takes longer than training",
@@ -1284,6 +1304,22 @@
     "resumeFailed": "Resume failed: {{reason}}",
     "pauseFailed": "Pause failed: {{reason}}",
     "note": "Note",
+    "extend": {
+      "menu": "Extend training",
+      "title": "Extend training #{{id}}",
+      "from": "Continues from step {{step}} (epoch {{epoch}}) in this same task: the optimizer and the whole state stay as they are, samples and files are added here.",
+      "amount": "How much more",
+      "epochs": "Epochs",
+      "steps": "Steps",
+      "lr": "Learning rate (constant)",
+      "lrNow": "Now: {{lr}}, scheduler {{sched}}",
+      "keepFinal": "The current final LoRA is kept as {{name}}_step{{step}}.safetensors.",
+      "badLr": "Enter a number above 0, e.g. 5e-5",
+      "badAmount": "Enter a whole number above 0",
+      "ok": "Extend",
+      "sent": "Task #{{id}} is being extended",
+      "failed": "Extend failed: {{reason}}"
+    },
     "noteAdd": "Add note",
     "noteEdit": "Edit note",
     "noteRemove": "Remove note",
@@ -1445,7 +1481,7 @@
     "progress": "Progress",
     "speed": "Speed",
     "lossEma": "Loss (EMA)",
-    "lossDelta": "{{pct}} over 200 steps",
+    "lossDelta": "{{pct}}% over 200 steps",
     "remaining": "Remaining",
     "finishAt": "finish ≈ {{time}}",
     "nowStep": "{{step}} · now",
@@ -2142,7 +2178,51 @@
     "typeFolder": "Folder",
     "typeFolderSaved": "Folder saved: {{path}}",
     "typeFolderDefault": "Using the default folder again",
-    "typeFolderHelp": "Where models of this type live. Point it at ComfyUI's folder (for example ComfyUI/models/diffusion_models) to use the same files without copies. Studio downloads go here too. Only models the studio can use are listed from it. Empty = inside the models folder above."
+    "typeFolderHelp": "Where models of this type live. Point it at ComfyUI's folder (for example ComfyUI/models/diffusion_models) to use the same files without copies. Studio downloads go here too. Only models the studio can use are listed from it. Empty = inside the models folder above.",
+    "disk": {
+      "title": "Disk space",
+      "free": "{{free}} free of {{total}}",
+      "kind": {
+        "loras": "LoRA files",
+        "states": "Training states",
+        "images": "Images",
+        "caches": "Training cache",
+        "thumbs": "Thumbnails",
+        "other": "Other"
+      },
+      "group": {
+        "old_states": {
+          "name": "Old training states",
+          "hint": "The newest one of every run stays. Resuming a paused run doesn't use them."
+        },
+        "finished": {
+          "name": "Recovery points of finished runs",
+          "hint": "After this, finished runs can no longer be extended or resumed. Paused ones can."
+        },
+        "caches": {
+          "name": "Training cache",
+          "hint": "The next training of the same dataset computes it again: a few extra minutes at the start."
+        },
+        "thumbs": {
+          "name": "Thumbnails",
+          "hint": "Made again when a page shows them."
+        },
+        "pip": {
+          "name": "Installer packages",
+          "hint": "Kept copies of downloaded libraries. The installed ones stay."
+        }
+      },
+      "never": "LoRA files, images, captions and previews are never deleted here.",
+      "nothing": "Nothing to clean up.",
+      "clean": "Delete",
+      "cleanSize": "Free up {{size}}",
+      "cleaning": "Deleting…",
+      "confirmTitle": "Free up space?",
+      "confirm": "Will be deleted permanently: {{list}}. This frees {{size}}.",
+      "done": "Freed {{size}}",
+      "donePartly": "Freed {{size}}; {{count}} files are in use and were kept",
+      "loadFailed": "Couldn't read the folder sizes."
+    }
   },
   "monitor": {
     "taskLabel": "Task",
@@ -4159,6 +4239,14 @@
     "previousSoups": "Merged files",
     "method": "How to combine",
     "method_average": "Average",
+    "method_steps": "By step",
+    "methodHelp_steps": "For the steps of one run. Files are ordered by step, later ones weigh more, the shares are computed for you. The same as EMA during training would give, without training again.",
+    "smoothing": "Smoothing",
+    "smoothingHelp": "How much of the earlier steps to keep. Higher is steadier but further from the last step. Start with 0.80.",
+    "smoothingSpan_one": "mostly the last {{count}} file",
+    "smoothingSpan_other": "mostly the last {{count}} files",
+    "addRun_one": "Whole run, {{count}} file",
+    "addRun_other": "Whole run, {{count}} files",
     "method_sum": "Add up",
     "methodHelp_average": "Weights are rescaled to add up to 100%. The result stays on the same scale as the inputs, so your usual LoRA strength still applies. Start here.",
     "methodHelp_sum": "Weights are used as-is, so the result can end up stronger than any input. Use when you want one checkpoint laid on top of another.",
