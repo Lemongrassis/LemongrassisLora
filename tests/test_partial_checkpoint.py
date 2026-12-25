@@ -27,9 +27,6 @@ def test_block_count_from_percent():
     assert partial_checkpoint_blocks(28, 25) == 7
     assert partial_checkpoint_blocks(28, 50) == 14
     assert partial_checkpoint_blocks(36, 25) == 9
-    # swapped trailing blocks always stay checkpointed
-    assert partial_checkpoint_blocks(28, 25, swapped=26) == 2
-    assert partial_checkpoint_blocks(28, 95, swapped=28) == 0
     assert partial_checkpoint_blocks(28, 0) == 0
 
 
@@ -88,9 +85,9 @@ def test_setup_sets_skip_and_respects_swap_and_low_vram():
     assert c.checkpoint_fit.limit == 7
 
     c = ctx()
-    c.block_swap = SimpleNamespace(num_swap=24)
+    c.block_swap = SimpleNamespace(num_swap=24)  # offloaded blocks may keep their activations too
     _setup_partial_checkpoint(c)
-    assert c.checkpoint_fit.limit == 4
+    assert c.checkpoint_fit.limit == 7
 
     for off in (dict(grad_checkpoint_partial=False), dict(grad_checkpoint=False), dict(low_vram=True),
                 dict(dop_enabled=True), dict(navit_packing=True)):

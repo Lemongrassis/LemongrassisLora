@@ -293,6 +293,7 @@ class LycorisAdapter:
         if self.use_timestep_mask:
             self._install_tlora_masks()
         self._install_bypass_autocast()
+        self._install_int8_fusion()
 
         # lycoris creates modules on CPU by default; the model is likely already on CUDA --
         # device/dtype must be synced explicitly, otherwise the first forward pass raises
@@ -431,6 +432,40 @@ class LycorisAdapter:
             # Wrap the final diff method, including T-LoRA's timestep mask.
             lora.bypass_forward_diff = _autocast_diff
             lora._anima_bypass_autocast_patched = True
+
+    def _install_int8_fusion(self) -> None:
+        """Plain LoRA on ConvRot INT8 layers: base and LoRA in one kernel instead of three passes.
+
+        Same result, so it is always on. Left out where something acts on the LoRA's own output:
+        dropout, T-LoRA's mask, MOSS's image-tokens-only mask.
+        """
+        from lycoris.modules.locon import LoConModule
+
+        from modeling.convrot import can_fuse_lora, int8_lora_forward
+
+        if (self.network is None or self.algo != "lora" or self.weight_decompose
+                or getattr(self, "force_bypass", False) or self.dropout or self.rank_dropout or self.module_dropout):
+            return
+        fused = 0
+        for lora in self.network.loras:
+            if (not isinstance(lora, LoConModule) or not lora.bypass_mode or lora.module_type != "linear"
+                    or getattr(lora, "tucker", False) or isinstance(getattr(lora, "scalar", None), nn.Parameter)):
+                continue
+            org = lora.org_module[0]
+            if not can_fuse_lora(org):
+                continue
+            plain = lora.bypass_forward
+
+            def _forward(x, scale=1, *, _lora=lora, _org=org, _plain=plain):
+                if not x.is_cuda:
+                    return _plain(x, scale=scale)
+                return int8_lora_forward(_org, x, _lora.lora_down.weight, _lora.lora_up.weight,
+                                         float(_lora.scale * scale))
+
+            lora.bypass_forward = _forward
+            fused += 1
+        if fused:
+            logger.info("LoRA and INT8 base run in one kernel on %d of %d layers", fused, len(self.network.loras))
 
     def _install_tlora_masks(self) -> None:
         if self.network is None:

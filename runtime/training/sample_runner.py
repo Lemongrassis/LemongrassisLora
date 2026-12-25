@@ -13,6 +13,7 @@ Public:
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Iterator, Optional
@@ -24,6 +25,17 @@ from utils.optimizer_utils import optimizer_eval_mode
 
 
 logger = logging.getLogger(__name__)
+
+
+def save_image(image, path: Path) -> None:
+    """Write next to the target and rename: Studio lists the folder and serves a file the moment it
+    appears, and a half-written image breaks that response."""
+    tmp = path.with_name(path.name + ".part")
+    try:
+        image.save(tmp, format="PNG")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _edit_references(ctx: TrainingContext) -> list:
@@ -193,7 +205,10 @@ def _draw_sample(
     set_strength = getattr(ctx.injector, "set_multiplier", None) if preview_strength != 1.0 else None
     if set_strength is not None:
         set_strength(preview_strength)
+    idle = getattr(ctx, "idle_models", None)
     try:
+        if idle is not None:
+            idle.before_preview()
         with optimizer_eval_mode(ctx.optimizer):
             ctx.model.eval()
             if s_seed:
@@ -207,7 +222,7 @@ def _draw_sample(
                 **({"reference_images": references} if references else {}),
                 **sample_kwargs,
             )
-            img.save(sample_path)
+            save_image(img, sample_path)
             ctx.emit(f"Sample saved: {sample_path.name}")
             if wandb_key and ctx.wandb_monitor.log_samples:
                 ctx.wandb_monitor.log_image(
@@ -231,6 +246,8 @@ def _draw_sample(
             ctx.model.train()
         else:
             ctx.model.eval()
+        if idle is not None:
+            idle.after_preview()
         # Return the new shape's allocation from the sampling period, so the allocator is clean when training resumes
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

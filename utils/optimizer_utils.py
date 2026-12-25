@@ -1189,6 +1189,10 @@ class SimplifiedAdEMAMix(Optimizer):
         )
         super().__init__(params, defaults)
 
+    #: Elements updated together. An adapter has hundreds of small tensors: one at a time that is
+    #: thousands of GPU launches per step. The limit keeps the temporaries small (64 MB in fp32).
+    _CHUNK = 16 * 1024 * 1024
+
     @torch.no_grad()
     def step(self, closure=None):
         loss = None
@@ -1197,18 +1201,13 @@ class SimplifiedAdEMAMix(Optimizer):
                 loss = closure()
 
         for group in self.param_groups:
-            lr = group["lr"]
-            weight_decay = group["weight_decay"]
-            eps = group["eps"]
-            beta1_final, beta2 = group["betas"]
-            alpha = group["alpha"]
+            # Tensors at the same step share every scalar and can be updated in one go
+            batches: dict[tuple, list[torch.Tensor]] = {}
             for p in group["params"]:
                 if p.grad is None:
                     continue
-                grad = p.grad
-                if grad.is_sparse:
+                if p.grad.is_sparse:
                     raise RuntimeError("SimplifiedAdEMAMix does not support sparse gradients")
-
                 state = self.state[p]
                 if len(state) == 0:
                     state["step"] = 0
@@ -1216,31 +1215,52 @@ class SimplifiedAdEMAMix(Optimizer):
                     state["exp_avg_sq"] = torch.zeros_like(p, memory_format=torch.preserve_format)
                     state["num_sum"] = 0.0
                     state["den_sum"] = 0.0
-                exp_avg, exp_avg_sq = state["exp_avg"], state["exp_avg_sq"]
-
-                state["step"] += 1
-                beta1 = _ademamix_beta1_warmup(
-                    state["step"], beta1_final, group["min_beta1"], group["beta1_warmup"],
-                )
-
-                exp_avg.mul_(beta1).add_(grad)
-                state["num_sum"] = beta1 * state["num_sum"] + 1.0
-                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
-                state["den_sum"] = beta2 * state["den_sum"] + (1.0 - beta2)
-
-                denom = exp_avg_sq.sqrt().add_(eps * math.sqrt(state["den_sum"]))
-                update = exp_avg.add(grad, alpha=alpha) if alpha != 0.0 else exp_avg.clone()
-                update.div_(denom)
-                if group["bias_correction1"]:
-                    update.div_(state["num_sum"])
-                if group["bias_correction2"]:
-                    update.mul_(math.sqrt(state["den_sum"]))
-                if weight_decay != 0.0:
-                    update.add_(p, alpha=weight_decay)
-
-                p.add_(update, alpha=-lr)
+                key = (p.device, p.dtype, p.grad.dtype, state["step"], state["num_sum"], state["den_sum"])
+                batches.setdefault(key, []).append(p)
+            for (_, _, _, step, num_sum, den_sum), params in batches.items():
+                self._update(group, params, step + 1, num_sum, den_sum)
 
         return loss
+
+    def _update(self, group, params, step: int, num_sum: float, den_sum: float) -> None:
+        beta1_final, beta2 = group["betas"]
+        beta1 = _ademamix_beta1_warmup(step, beta1_final, group["min_beta1"], group["beta1_warmup"])
+        num_sum = beta1 * num_sum + 1.0
+        den_sum = beta2 * den_sum + (1.0 - beta2)
+        for p in params:
+            self.state[p].update(step=step, num_sum=num_sum, den_sum=den_sum)
+
+        start = size = 0
+        for end, param in enumerate(params, start=1):
+            size += param.numel()
+            if size < self._CHUNK and end < len(params):
+                continue
+            chunk = params[start:end]
+            start, size = end, 0
+            grads = [p.grad for p in chunk]
+            exp_avg = [self.state[p]["exp_avg"] for p in chunk]
+            exp_avg_sq = [self.state[p]["exp_avg_sq"] for p in chunk]
+
+            torch._foreach_mul_(exp_avg, beta1)
+            torch._foreach_add_(exp_avg, grads)
+            torch._foreach_mul_(exp_avg_sq, beta2)
+            torch._foreach_addcmul_(exp_avg_sq, grads, grads, value=1.0 - beta2)
+
+            denom = torch._foreach_sqrt(exp_avg_sq)
+            torch._foreach_add_(denom, group["eps"] * math.sqrt(den_sum))
+            if group["alpha"] != 0.0:
+                update = torch._foreach_add(exp_avg, grads, alpha=group["alpha"])
+                torch._foreach_div_(update, denom)
+            else:
+                update = torch._foreach_div(exp_avg, denom)
+            del denom
+            if group["bias_correction1"]:
+                torch._foreach_div_(update, num_sum)
+            if group["bias_correction2"]:
+                torch._foreach_mul_(update, math.sqrt(den_sum))
+            if group["weight_decay"] != 0.0:
+                torch._foreach_add_(update, chunk, alpha=group["weight_decay"])
+            torch._foreach_add_(chunk, update, alpha=-group["lr"])
 
 
 def create_simplified_ademamix(

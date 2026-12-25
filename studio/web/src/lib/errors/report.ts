@@ -54,6 +54,13 @@ export function getLastApiTraceId(): string | undefined {
   return _lastApiTraceId
 }
 
+/** Errors that say nothing about Studio: thrown inside a browser extension's own script, or the
+ *  browser's harmless notice that a ResizeObserver needs one more frame. */
+function isForeign(input: ClientErrorReport): boolean {
+  return /\b(chrome|moz|safari-web)-extension:\/\//.test(`${input.source ?? ''}\n${input.stack ?? ''}`)
+    || input.message.startsWith('ResizeObserver loop')
+}
+
 /**
  * Sends the report. Fire-and-forget -- doesn't return a Promise (so a caller can't accidentally block on await).
  *
@@ -62,6 +69,7 @@ export function getLastApiTraceId(): string | undefined {
 export function reportClientError(input: ClientErrorReport): void {
   // Guard against errors that occur before listeners are registered: check globalThis
   if (typeof globalThis === 'undefined' || typeof fetch === 'undefined') return
+  if (isForeign(input)) return
 
   let buildHash: string | undefined
   let appVersion = '0.0.0'

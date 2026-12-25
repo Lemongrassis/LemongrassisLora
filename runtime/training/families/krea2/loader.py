@@ -625,10 +625,11 @@ def load_krea2_model(
     Linear forward: ``"generate"`` uses comfy-kitchen's W8A8 (ComfyUI parity),
     anything else the fused ConvRot autograd forward used for training --
     ``int8_matmul="w8a16"`` keeps its activations in the compute dtype (the
-    weight is dequantized per layer instead of quantizing the activation).
+    weight is dequantized per layer instead of quantizing the activation),
+    ``"w8a8_full"`` runs the backward matmul in int8 too.
     """
-    if int8_matmul not in ("w8a8", "w8a16"):
-        raise ValueError(f"Krea2 int8_matmul must be w8a8 or w8a16, got {int8_matmul!r}")
+    if int8_matmul not in ("w8a8", "w8a8_full", "w8a16"):
+        raise ValueError(f"Krea2 int8_matmul must be w8a8, w8a8_full or w8a16, got {int8_matmul!r}")
     if dtype not in {torch.float16, torch.bfloat16, torch.float32, torch.float64}:
         raise ValueError(f"Krea2 loader does not support dtype={dtype}")
     target_device = torch.device(device)
@@ -783,16 +784,17 @@ def _patch_int8_layers(
         for layer, scale in scales.items():
             patch_int8_linear(modules[layer], scale, groups[layer], forward="w8a8")
     else:
-        from modeling.convrot import _patch_convrot_int8_linear, _validate_convrot_bwd_mode
+        from modeling.convrot import HAS_TRITON, _patch_convrot_int8_linear, _validate_convrot_bwd_mode
 
-        _validate_convrot_bwd_mode("bf16")
+        bwd_mode = "int8" if int8_matmul == "w8a8_full" and HAS_TRITON else "bf16"
+        _validate_convrot_bwd_mode(bwd_mode)
         fwd_mode = "bf16" if int8_matmul == "w8a16" else "int8"
         for layer, scale in scales.items():
             module = modules[layer]
             module.register_buffer(
                 "scale_weight", scale.reshape(-1, 1).to(torch.float32), persistent=False,
             )
-            _patch_convrot_int8_linear(module, groups[layer], "bf16", fwd_mode)
+            _patch_convrot_int8_linear(module, groups[layer], bwd_mode, fwd_mode)
     logger.info(
         "Krea2 ConvRot INT8: attached %s forward to %d Linear layers",
         "W8A8" if purpose == "generate" else f"training ({int8_matmul.upper()})", len(scales),

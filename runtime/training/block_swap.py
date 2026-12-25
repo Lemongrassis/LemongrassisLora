@@ -305,6 +305,7 @@ class PinnedBlockSwap:
 
         self._pinned_bytes = 0
         self._handles: list = []
+        self._backward_at: int | None = None  # block whose backward is running (absolute index)
         self._build(blocks)
         # registered on the managed ModuleList (a plain attribute, not a
         # Module/Tensor): any code holding the model can find this object,
@@ -565,7 +566,11 @@ class PinnedBlockSwap:
             block = self.blocks[absolute]
 
             def pre_hook(_module, _args, idx=absolute):
-                self.ensure_resident(idx, prefetch_next=idx + 1)
+                # Checkpointing calls the block again in the middle of its own backward. The next
+                # block needed then is idx - 1, already on its way: prefetching idx + 1 would
+                # overwrite it in the shared slot, and it would be copied a second time.
+                recompute = self._backward_at == idx
+                self.ensure_resident(idx, prefetch_next=idx - 1 if recompute else idx + 1)
 
             def post_hook(_module, _args, output, idx=absolute):
                 self.release(idx)
@@ -579,13 +584,14 @@ class PinnedBlockSwap:
                 # would make gradients **silently** wrong (no error, no NaN,
                 # just incorrect numbers; on real hardware the measured
                 # deviation reached 300x the noise floor, immediately
-                # blowing up PPSF's d estimate). With checkpointing on, the
-                # immediately preceding recompute has just put the weights
-                # back in place, so this call hits directly with zero
-                # extra transfer.
+                # blowing up PPSF's d estimate). This runs before the
+                # recompute of a checkpointed block, which then finds the
+                # weights in place.
+                self._backward_at = idx
                 self.ensure_resident(idx, prefetch_next=idx - 1)
 
             def backward_hook(_module, _gin, _gout, idx=absolute):
+                self._backward_at = None
                 self.release(idx)
 
             self._handles.append(block.register_forward_pre_hook(pre_hook))

@@ -29,19 +29,20 @@ class AnimaFamily:
         return navit_packed_forward_and_loss(model, latents, t, cross, lengths, loss_fn, **kwargs)
 
     # -- Loading --------------------------------------------------------
+    def load_options(self, args):
+        get = args.get if isinstance(args, dict) else lambda k, d: getattr(args, k, d)
+        return {"dit": {"quantization": get("transformer_quantization", "none")}}
+
     def load_dit(self, path, device, dtype, *,
                  attention_backend: str = "flash_attn", repo_root=None,
-                 purpose: str = "train", blocks_to_swap: int = 0):
-        # purpose is a quantized-inference knob (krea2 fp8); Anima has no
-        # quantized form, so it's accepted and ignored.
-        del purpose
+                 purpose: str = "train", blocks_to_swap: int = 0, quantization: str = "none"):
         from training.families.anima.loader import load_anima_model
         from training.model_loading import enable_xformers
 
         model = load_anima_model(
             path, device, dtype, repo_root,
             flash_attn=(attention_backend == "flash_attn"),
-            blocks_to_swap=blocks_to_swap,
+            blocks_to_swap=blocks_to_swap, quantization=quantization, purpose=purpose,
         )
         if attention_backend == "xformers":
             enable_xformers(model)
@@ -202,6 +203,9 @@ class AnimaFamily:
         )
 
         qwen_model, qwen_tok, t5_tok = text
+        param = next(qwen_model.parameters(), None) if isinstance(qwen_model, torch.nn.Module) else None
+        if param is not None and param.device.type != torch.device(device).type:
+            qwen_model.to(device)  # parked in RAM (training.idle_models) and needed again
         max_len = self.spec.text.max_seq_len
         train_text = torch.is_grad_enabled() and bool(getattr(qwen_model, "_train_text_encoder", False))
         with torch.set_grad_enabled(train_text):

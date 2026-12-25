@@ -26,7 +26,7 @@ FAMILY_CAPABILITIES: dict[str, frozenset] = {
         "navit", "sra", "leap", "compile_blocks", "partial_checkpoint",
         "caption_tag_ops", "online_text", "masked_loss", "block_swap",
     }),
-    "krea2": frozenset({"masked_loss", "text_cache", "block_swap", "compile_blocks"}),
+    "krea2": frozenset({"masked_loss", "text_cache", "block_swap", "compile_blocks", "partial_checkpoint"}),
     "moss_image": frozenset({"masked_loss", "text_cache", "block_swap", "navit", "compile_blocks"}),
 }
 

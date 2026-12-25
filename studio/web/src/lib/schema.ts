@@ -181,6 +181,7 @@ export const SCHEMA_ENUM_LABEL_KEYS: Record<string, Record<string, string>> = {
   },
   int8_train_matmul: {
     w8a8: 'schema.enums.int8_train_matmul.w8a8',
+    w8a8_full: 'schema.enums.int8_train_matmul.w8a8_full',
     w8a16: 'schema.enums.int8_train_matmul.w8a16',
   },
   sample_base: {

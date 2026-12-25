@@ -26,9 +26,73 @@ logger = logging.getLogger(__name__)
 _BLOCK_KEY_RE = re.compile(r"(?:^|\.)blocks\.(\d+)\.")
 
 
+_DTYPE_BYTES = {"I8": 1, "U8": 1, "BOOL": 1, "F32": 4, "I32": 4, "F64": 8, "I64": 8}
+
+#: Layers that run in INT8: the eight large matmuls of a block. Everything else (adaLN, the
+#: cross-attention's text projections, the LLM adapter) works on a few hundred tokens or one
+#: timestep: nothing to gain there, only precision to lose.
+_INT8_LAYER_RE = re.compile(
+    r"^(?:.*\.)?(?<!llm_adapter\.)(blocks\.(\d+)\.(?:self_attn\.(?:q_proj|k_proj|v_proj|output_proj)"
+    r"|cross_attn\.(?:q_proj|output_proj)|mlp\.layer[12]))$"
+)
+#: Blocks kept in the training precision when a model is converted while loading: the first two and
+#: the last one, as in the published Anima ConvRot checkpoints
+_FULL_PRECISION_HEAD, _FULL_PRECISION_TAIL = 2, 1
+
+
+def _take_int8_layers(sd: dict, device, dtype, *, keep: bool) -> dict:
+    """Take the INT8 layers of a ComfyUI ConvRot checkpoint out of ``sd``.
+
+    Returns {layer name in the model: (scale, group size)} for the layers that stay INT8; their int8
+    weights remain in ``sd``. All others are turned back into ``dtype`` weights. ``keep=False`` turns
+    back every layer (generation: LoRAs merge and swap there as on any other Anima model).
+    """
+    from training.families.quant_int8 import dequantize, parse_int8_spec
+
+    kept: dict = {}
+    for spec_key in [k for k in sd if k.endswith(".comfy_quant")]:
+        layer = spec_key[: -len(".comfy_quant")]
+        group = parse_int8_spec(sd.pop(spec_key))
+        scale = sd.pop(f"{layer}.weight_scale")
+        match = _INT8_LAYER_RE.match(layer)
+        if keep and group and match:
+            kept[match.group(1)] = (scale, group)
+        else:
+            weight = sd[f"{layer}.weight"].to(device)
+            sd[f"{layer}.weight"] = dequantize(weight, scale.to(device), group).to(dtype=dtype, device="cpu")
+    import torch
+
+    unknown = [k for k, v in sd.items() if v.dtype == torch.int8 and
+               not ((m := _INT8_LAYER_RE.match(k[: -len(".weight")])) and m.group(1) in kept)]
+    if unknown:
+        raise RuntimeError(f"INT8 weights without a ComfyUI ConvRot description: {', '.join(unknown[:4])}")
+    return kept
+
+
+def _quantize_layers(model, device) -> dict:
+    """Convert the large matmuls of a loaded model to ConvRot INT8; same result as ``_take_int8_layers``."""
+    import torch
+
+    from modeling.convrot import CONVROT_GROUPSIZE
+    from modeling.convrot_kernels import quantize_int8_convrot_weight
+
+    last = len(model.blocks) - _FULL_PRECISION_TAIL
+    done: dict = {}
+    for name, module in model.named_modules():
+        match = _INT8_LAYER_RE.match(name)
+        if match is None or not _FULL_PRECISION_HEAD <= int(match.group(2)) < last:
+            continue
+        weight, scale = quantize_int8_convrot_weight(module.weight.data.to(device), CONVROT_GROUPSIZE)
+        module.weight = torch.nn.Parameter(weight.to("cpu"), requires_grad=False)
+        done[name] = (scale.to("cpu"), CONVROT_GROUPSIZE)
+    return done
+
+
 @lru_cache(maxsize=8)
 def _header_param_counts(checkpoint_path: str) -> tuple[tuple[int, ...], int]:
-    """(per-block parameter count, full-model parameter count), counted from the safetensors header (payload not read).
+    """(bytes per block, bytes of the whole model), counted from the safetensors header (payload not read).
+
+    Bytes, not parameters: an INT8 checkpoint mixes 1-byte and 2-byte layers.
 
     Cached: the block-swap preflight needs to ask for the ratio of each
     candidate value from 0..N, and without caching that would re-read the
@@ -42,8 +106,9 @@ def _header_param_counts(checkpoint_path: str) -> tuple[tuple[int, ...], int]:
     total = 0
     with safe_open(str(checkpoint_path), framework="pt", device="cpu") as f:
         for key in f.keys():
-            numel = 1
-            for dim in f.get_slice(key).get_shape():
+            entry = f.get_slice(key)
+            numel = _DTYPE_BYTES.get(entry.get_dtype(), 2)
+            for dim in entry.get_shape():
                 numel *= dim
             total += numel
             m = _BLOCK_KEY_RE.search(key)
@@ -119,9 +184,9 @@ def place_model_for_block_swap(model, device, dtype, blocks_to_swap: int) -> int
     # pinned-memory budget guard runs first (B6: fail-fast, no GPU / pinned allocation has happened yet)
     elem = torch.empty(0, dtype=dtype).element_size()
     need = sum(
-        p.numel() for n, p in model.named_parameters()
-        if n.startswith(swapped_prefixes)
-    ) * elem
+        p.numel() * (elem if p.is_floating_point() else p.element_size())
+        for n, p in model.named_parameters() if n.startswith(swapped_prefixes)
+    )
     check_pinned_budget(need, blocks=num_swap)
 
     model.to(dtype=dtype)  # cast on CPU (built as fp32 -> target dtype)
@@ -140,8 +205,14 @@ def place_model_for_block_swap(model, device, dtype, blocks_to_swap: int) -> int
 
 
 def load_anima_model(transformer_path, device, dtype, repo_root, *,
-                     flash_attn: bool = True, blocks_to_swap: int = 0):
+                     flash_attn: bool = True, blocks_to_swap: int = 0,
+                     quantization: str = "none", purpose: str = "train"):
     """Load the Anima transformer model.
+
+    INT8: a ComfyUI ConvRot checkpoint is recognised by itself, ``quantization="convrot_int8"``
+    converts any other one while loading. Both only for training: the frozen weights are used by the
+    INT8 kernels and the LoRA stays in its own precision. For ``purpose="generate"`` an INT8 file is
+    turned back into ``dtype`` weights.
 
     `flash_attn=False` explicitly disables the flash_attn fast path (passed
     in by the caller when attention_backend=xformers/none), letting the
@@ -242,7 +313,9 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
         k: v for k, v in sd.items()
         if not ("pos_embedder." in k and k.rsplit(".", 1)[-1] in ("seq", "dim_spatial_range", "dim_temporal_range"))
     }
-    info = _load_weights_best_effort(model, sd, label="Transformer", assign=True)
+    int8_layers = _take_int8_layers(sd, device, dtype, keep=purpose != "generate")
+    model.requires_grad_(False)  # before the load: int8 tensors can't require a gradient
+    _load_weights_best_effort(model, sd, label="Transformer", assign=True)
 
     # If the checkpoint has no llm_adapter weights at all, a random init would scramble the cross-attn conditioning, so disabling it is safer
     has_llm_adapter = any("llm_adapter" in k for k in sd.keys())
@@ -256,11 +329,32 @@ def load_anima_model(transformer_path, device, dtype, repo_root, *,
     if left:
         raise RuntimeError(f"The checkpoint is incomplete, no weights for: {', '.join(left[:8])}")
     del sd
+    if quantization == "convrot_int8" and not int8_layers and purpose != "generate":
+        int8_layers = _quantize_layers(model, device)
     if blocks_to_swap > 0:
         place_model_for_block_swap(model, device, dtype, blocks_to_swap)
     else:
         model = model.to(device=device, dtype=dtype)
     model.requires_grad_(False)
+    model.is_convrot_int8 = bool(int8_layers)
+    if int8_layers:
+        import torch
+
+        from modeling.convrot import HAS_TRITON, _patch_convrot_int8_linear, _validate_convrot_bwd_mode
+
+        # INT8 in the backward too: the gradients agree with a BF16 model exactly as well as with a
+        # BF16 backward (cosine 0.999 / 0.995 / 0.991 at noise 0.2 / 0.5 / 0.8), and it saves as much
+        # time again as the INT8 forward
+        bwd_mode = "int8" if HAS_TRITON else "bf16"
+        _validate_convrot_bwd_mode(bwd_mode)
+        modules = dict(model.named_modules())
+        for name, (scale, group) in int8_layers.items():
+            # The scale stays on the compute device: block swap only moves parameters
+            modules[name].register_buffer(
+                "scale_weight", scale.reshape(-1, 1).to(device=device, dtype=torch.float32), persistent=False)
+            _patch_convrot_int8_linear(modules[name], group, bwd_mode, "int8")
+        logger.info("Anima ConvRot INT8: %d of %d blocks, %d layers run in INT8",
+                    len({n.split(".")[1] for n in int8_layers}), num_blocks, len(int8_layers))
 
     logger.info(f"Anima model loaded: {model_channels}ch, {num_blocks} blocks")
     return model
