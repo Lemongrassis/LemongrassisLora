@@ -547,8 +547,10 @@ class SingleStreamDiT(nn.Module):
             and self.training
             and torch.is_grad_enabled()
         )
-        for block in self.blocks:
-            if checkpoint_blocks:
+        # Leading blocks that keep their activations instead (partial checkpointing)
+        skip = int(getattr(self, "checkpoint_skip_blocks", 0) or 0)
+        for index, block in enumerate(self.blocks):
+            if checkpoint_blocks and index >= skip:
                 from torch.utils.checkpoint import checkpoint
 
                 def custom_forward(hidden: Tensor, current=block) -> Tensor:

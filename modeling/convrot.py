@@ -34,6 +34,7 @@ from .convrot_kernels import (
     _build_hadamard,
     _rotate_activation,
     int8_linear,
+    int8_lora_linear,
     quantize_int8_convrot_weight,
 )
 
@@ -156,7 +157,8 @@ def _use_fused_kernel(x: torch.Tensor, fwd_mode: str) -> bool:
 @torch.library.custom_op("lemongrassis::convrot_int8_linear", mutates_args=())
 def _fused_int8_linear_op(x: torch.Tensor, wq: torch.Tensor, w_scale: torch.Tensor,
                           bias: Optional[torch.Tensor], groupsize: int) -> torch.Tensor:
-    return int8_linear(x, wq, w_scale.reshape(-1), bias, x.dtype, True, groupsize)
+    # groupsize 0: no rotation (the backward's matmul, whose input is a gradient)
+    return int8_linear(x, wq, w_scale.reshape(-1), bias, x.dtype, groupsize > 0, groupsize or CONVROT_GROUPSIZE)
 
 
 @_fused_int8_linear_op.register_fake
@@ -213,7 +215,11 @@ class ConvRotInt8LinearFn(torch.autograd.Function):
                 # dequant epilogue in one pipeline). transient int8 transpose of wq: [K, N], ~1 byte/param, freed after mm
                 g_scaled = g2d * w_scale.reshape(1, -1).to(g2d.dtype)
                 one = torch.ones(1, device=g2d.device, dtype=torch.float32)
-                gx_rot = int8_linear(g_scaled, wq.t().contiguous(), one, None, grad_out.dtype, False, gs)
+                w_t = wq.t().contiguous()
+                if torch.compiler.is_compiling():
+                    gx_rot = _fused_int8_linear_op(g_scaled, w_t, one, None, 0)
+                else:
+                    gx_rot = int8_linear(g_scaled, w_t, one, None, grad_out.dtype, False, gs)
             else:
                 # transient bf16 dequant of the rotated weight (stays in rotated basis)
                 w_rot = wq.to(grad_out.dtype) * w_scale.reshape(-1, 1).to(grad_out.dtype)
@@ -223,6 +229,74 @@ class ConvRotInt8LinearFn(torch.autograd.Function):
 
         grad_bias = g2d.sum(dim=0) if ctx.bias_needs_grad else None
         return grad_x, None, None, grad_bias, None, None, None
+
+
+@torch.library.custom_op("lemongrassis::convrot_int8_lora", mutates_args=())
+def _fused_int8_lora_op(x: torch.Tensor, wq: torch.Tensor, w_scale: torch.Tensor, bias: Optional[torch.Tensor],
+                        h: torch.Tensor, up: torch.Tensor, gamma: float, groupsize: int) -> torch.Tensor:
+    return int8_lora_linear(x, wq, w_scale, bias, h, up, gamma, groupsize)
+
+
+@_fused_int8_lora_op.register_fake
+def _fused_int8_lora_fake(x, wq, w_scale, bias, h, up, gamma, groupsize):
+    return x.new_empty((*x.shape[:-1], wq.shape[0]))
+
+
+class ConvRotInt8LoraFn(torch.autograd.Function):
+    """An INT8 layer together with its LoRA: ``linear(x) + up(down(x)) * gamma``, forward and backward
+    each in one kernel. The math is ``ConvRotInt8LinearFn`` plus the plain LoRA branch."""
+
+    @staticmethod
+    @torch.amp.custom_fwd(device_type="cuda")
+    def forward(ctx, x, wq, w_scale, bias, down, up, gamma, groupsize, bwd_mode):
+        if torch.is_autocast_enabled(x.device.type):
+            x = x.to(torch.get_autocast_dtype(x.device.type))
+        if bias is not None:
+            bias = bias.to(x.dtype)
+        h = F.linear(x, down.to(x.dtype))
+        run = _fused_int8_lora_op if torch.compiler.is_compiling() else int8_lora_linear
+        out = run(x, wq, w_scale.reshape(-1), bias, h, up.to(x.dtype), gamma, groupsize)
+        ctx.save_for_backward(x, h, down, up, wq, w_scale)
+        ctx.gamma = gamma
+        ctx.groupsize = groupsize
+        ctx.bwd_mode = bwd_mode
+        return out
+
+    @staticmethod
+    @torch.amp.custom_bwd(device_type="cuda")
+    def backward(ctx, grad_out):
+        x, h, down, up, wq, w_scale = ctx.saved_tensors
+        gamma, gs = ctx.gamma, ctx.groupsize
+        g = grad_out.reshape(-1, grad_out.shape[-1])  # [M, N]
+        gu = g @ up.to(g.dtype)                        # [M, R]
+        grad_up = (g.t() @ h.reshape(-1, h.shape[-1])).to(up.dtype) * gamma
+        grad_down = (gu.t() @ x.reshape(-1, x.shape[-1])).to(down.dtype) * gamma
+
+        grad_x = None
+        if ctx.needs_input_grad[0]:
+            # As in ConvRotInt8LinearFn, in the rotated basis; the LoRA's down matrix joins it there
+            rot = _build_hadamard(gs, device=g.device, dtype=g.dtype)
+            down_rot = _rotate_activation(down.to(g.dtype), rot, gs)
+            if ctx.bwd_mode == "int8":
+                run = _fused_int8_lora_op if torch.compiler.is_compiling() else int8_lora_linear
+                ones = torch.ones(wq.shape[1], device=g.device, dtype=torch.float32)
+                gx_rot = run(g * w_scale.reshape(1, -1).to(g.dtype), wq.t().contiguous(), ones, None,
+                             gu, down_rot.t().contiguous(), gamma, 0)
+            else:
+                gx_rot = g @ (wq.to(g.dtype) * w_scale.reshape(-1, 1).to(g.dtype)) + (gu * gamma) @ down_rot
+            grad_x = _rotate_activation(gx_rot, rot, gs).reshape(*grad_out.shape[:-1], wq.shape[1])
+        return grad_x, None, None, None, grad_down, grad_up, None, None, None
+
+
+def can_fuse_lora(module: nn.Module) -> bool:
+    """The layer runs through the fused INT8 kernel, so its LoRA can join it."""
+    return (HAS_TRITON and isinstance(module, nn.Linear) and module.weight.dtype == torch.int8
+            and hasattr(module, "_convrot_bwd_mode") and getattr(module, "_convrot_fwd_mode", "int8") == "int8")
+
+
+def int8_lora_forward(module: nn.Linear, x: torch.Tensor, down: torch.Tensor, up: torch.Tensor, gamma: float) -> torch.Tensor:
+    return ConvRotInt8LoraFn.apply(x, module.weight, module.scale_weight, module.bias, down, up, gamma,
+                                   module._convrot_groupsize, module._convrot_bwd_mode)
 
 
 def convrot_int8_linear_forward_patch(self: nn.Linear, x):

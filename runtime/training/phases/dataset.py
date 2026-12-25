@@ -357,7 +357,8 @@ def run(ctx: TrainingContext) -> None:
                 recon0 = ctx.vae.decode(z0).squeeze(2)                           # [1,3,H,W]
                 recon0 = (recon0.clamp(-1, 1) + 1) / 2
             arr0 = (recon0[0].permute(1, 2, 0).detach().cpu().float().numpy() * 255).clip(0, 255).astype("uint8")
-            Image.fromarray(arr0).save(ctx.sample_dir / "vae_roundtrip.png")
+            from training.sample_runner import save_image
+            save_image(Image.fromarray(arr0), ctx.sample_dir / "vae_roundtrip.png")
             logger.info("VAE roundtrip self-check saved: samples/vae_roundtrip.png")
     except Exception as e:
         logger.warning(f"VAE roundtrip self-check failed (if samples are still noise, fix this first): {e}")

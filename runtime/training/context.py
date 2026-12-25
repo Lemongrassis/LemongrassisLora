@@ -86,6 +86,8 @@ class TrainingContext:
     # Partial checkpointing: fits the number of blocks without recompute to the
     # free VRAM before every forward (training/checkpoint_fit.py); None = off
     checkpoint_fit: Any = None
+    # VAE / text encoder kept in RAM while they have nothing to do (training/idle_models.py)
+    idle_models: Any = None
 
     # Step of the latest periodic preview (see loop._periodic_samples)
     last_sampled_step: int = -1

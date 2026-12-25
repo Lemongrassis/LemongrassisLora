@@ -39,6 +39,9 @@ Pillow>=10.0.0
 numpy>=1.24.0
 ImageHash>=4.3.0,<5
 tqdm>=4.66.0
+# Brownian noise of the SDE samplers (dpmpp_3m_sde, dpmpp_sde), the same as in ComfyUI. Without it
+# Anima can't draw with dpmpp_3m_sde at all and MOSS previews differ from ComfyUI
+torchsde>=0.2.6
 einops>=0.7.0
 # xformers>=0.0.23       # Optional: memory efficient attention (may fail on Windows)
 # flash-attn>=2.4.0      # Optional: FlashAttention (usually Linux only)

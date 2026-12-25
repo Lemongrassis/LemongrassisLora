@@ -102,13 +102,11 @@ class CheckpointFit:
             logger.info("checkpointing fit: %d of %d blocks run without checkpointing", count, len(self.model.blocks))
 
 
-def partial_checkpoint_blocks(total: int, skip_pct: int, swapped: int = 0) -> int:
-    """How many leading blocks run without checkpointing under partial checkpointing.
+def partial_checkpoint_blocks(total: int, skip_pct: int) -> int:
+    """How many leading blocks may run without checkpointing under partial checkpointing.
 
-    Only the leading blocks are exempt: block swap offloads the trailing
-    ``swapped`` blocks, and those must stay checkpointed -- without the
-    recompute, autograd would keep references to the shared GPU slot buffers
-    that the next swapped block overwrites.
+    Blocks offloaded by block swap count too: autograd keeps their weights by reference, a block
+    always uses the same GPU slot, and the backward hook puts its weights back before they are read
+    (docs/design/block-swap.md 9.10, tests/test_block_swap_grad_fidelity.py).
     """
-    skip = total * max(0, min(100, int(skip_pct))) // 100
-    return max(0, min(skip, total - max(0, int(swapped))))
+    return total * max(0, min(100, int(skip_pct))) // 100

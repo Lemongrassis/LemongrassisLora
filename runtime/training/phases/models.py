@@ -197,9 +197,8 @@ def _setup_partial_checkpoint(ctx: TrainingContext) -> None:
     """Partial gradient checkpointing: leading DiT blocks skip the recompute.
 
     ``grad_checkpoint_skip_pct`` is the upper limit; how many blocks really skip it is measured
-    against the free VRAM while training (see checkpoint_fit). Runs after block swap so the
-    swapped-out trailing blocks are known: they always stay checkpointed (see
-    partial_checkpoint_blocks). Low VRAM keeps every block checkpointed.
+    against the free VRAM while training (see checkpoint_fit), offloaded blocks included. Low VRAM
+    keeps every block checkpointed.
     """
     args = ctx.args
     if not (getattr(args, "grad_checkpoint", False) and getattr(args, "grad_checkpoint_partial", False)):
@@ -216,8 +215,7 @@ def _setup_partial_checkpoint(ctx: TrainingContext) -> None:
         logger.info("partial checkpointing is off together with %s: every block stays checkpointed", ", ".join(blocked))
         return
     total = len(ctx.model.blocks)
-    swapped = ctx.block_swap.num_swap if ctx.block_swap is not None else 0
-    limit = partial_checkpoint_blocks(total, getattr(args, "grad_checkpoint_skip_pct", 0), swapped)
+    limit = partial_checkpoint_blocks(total, getattr(args, "grad_checkpoint_skip_pct", 0))
     if limit <= 0:
         return
     ctx.checkpoint_fit = CheckpointFit(ctx.model, limit, ctx.device)

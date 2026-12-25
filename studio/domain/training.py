@@ -101,16 +101,17 @@ class TrainingConfig(BaseModel):
 
     # ----------------------------------------------------------------- Dataset
     transformer_quantization: Literal["none", "convrot_int8", "qfloat8"] = Field(
-        "none", description="Frozen MOSS weights: none, ConvRot INT8, or qfloat8 (scaled FP8 E4M3). Computation keeps the training precision. Choose a BF16 checkpoint for on-load quantization; pre-quantized ConvRot checkpoints are detected automatically.",
-        json_schema_extra=_meta("model", show_when="model_family==moss_image"),
+        "none", description="How the frozen model weights are stored. ConvRot INT8: less VRAM and faster matmuls on RTX 30 / 40 / 50, the LoRA itself keeps its precision; LoRA, LoKr, LoHa without DoRA. qfloat8 (scaled FP8 E4M3): MOSS only. A BF16 checkpoint is converted while loading; pre-quantized ConvRot checkpoints are detected automatically.",
+        json_schema_extra=_meta("model", show_when="model_family==moss_image||model_family==anima",
+                                option_show_when=option_gates({"qfloat8": ("moss_image",)})),
     )
     text_encoder_quantization: Literal["none", "convrot_int8", "qfloat8"] = Field(
         "none", description="Qwen3.5 frozen weights: none, ConvRot INT8, or qfloat8 (scaled FP8 E4M3). Computation remains BF16. Choose BF16 weights for on-load quantization; pre-quantized ConvRot files are detected automatically.",
         json_schema_extra=_meta("model", show_when="model_family==moss_image"),
     )
-    int8_train_matmul: Literal["w8a8", "w8a16"] = Field(
+    int8_train_matmul: Literal["w8a8", "w8a8_full", "w8a16"] = Field(
         "w8a8",
-        description="Krea2 INT8 ConvRot base (pre-quantized file) during training. w8a8: activations are also quantized to int8 per row for the fused int8 matmul — fastest, adds quantization noise in every layer. w8a16: the int8 weight is dequantized per layer and activations stay in bf16 — more accurate forward and gradients, same memory, slower compute (with block swap the transfer is usually the bottleneck anyway). Ignored for bf16 / fp8 bases",
+        description="Krea2 INT8 ConvRot base (pre-quantized file) during training. w8a8: activations are also quantized to int8 per row for the fused int8 matmul, adds quantization noise in every layer. w8a8_full: the backward matmul runs in int8 as well — faster still, the gradients are quantized too. w8a16: the int8 weight is dequantized per layer and activations stay in bf16 — more accurate forward and gradients, same memory, slower compute (with block swap the transfer is usually the bottleneck anyway). Ignored for bf16 / fp8 bases",
         json_schema_extra=_meta("model", show_when="model_family==krea2"),
     )
     text_encoder_layers_to_offload: int = Field(
@@ -681,8 +682,7 @@ class TrainingConfig(BaseModel):
     grad_checkpoint_skip_pct: int = Field(
         100, ge=5, le=100,
         description="[Partial checkpointing] Upper limit for the blocks run without checkpointing, in percent of all DiT blocks. "
-                    "100 = as many as fit into the free VRAM; lower it to keep VRAM for other programs. "
-                    "Blocks offloaded to RAM by Transformer Layer Offloading always stay checkpointed",
+                    "100 = as many as fit into the free VRAM; lower it to keep VRAM for other programs",
         json_schema_extra=_meta("training", show_when=cap_gate("partial_checkpoint", also="grad_checkpoint==true&&grad_checkpoint_partial==true"), advanced=True),
     )
     grad_accum: int = Field(
@@ -1907,6 +1907,16 @@ class TrainingConfig(BaseModel):
             raise ValueError("MOSS VAE tiles and overlap must be multiples of 16 pixels")
         if self.transformer_quantization == "convrot_int8" and (self.lora_dora or self.lora_type == "ortho"):
             raise ValueError("MOSS ConvRot INT8 supports LoRA, LoKr, LoHa and T-LoRA without DoRA")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_anima_quantization(self):
+        if self.model_family != "anima" or self.transformer_quantization == "none":
+            return self
+        if self.transformer_quantization == "qfloat8":
+            raise ValueError("Anima supports ConvRot INT8, not qfloat8")
+        if self.lora_dora or self.lora_type == "ortho" or (self.lora_type == "tlora" and self.tlora_use_ortho):
+            raise ValueError("Anima ConvRot INT8 supports LoRA, LoKr and LoHa without DoRA / orthogonal initialization")
         return self
 
     @model_validator(mode="after")

@@ -38,7 +38,9 @@ Since H is symmetric orthogonal, y = x_rot @ W_rot^T equals x @ W^T up to
 quantization error.
 """
 
+import logging
 import math
+import threading
 
 import torch
 
@@ -194,6 +196,47 @@ def dequantize_int8_convrot_weight(q: torch.Tensor, scale: torch.Tensor, group_s
 
 if HAS_TRITON:
 
+    _NO_PREFETCH = ("_int8_matmul_dequant_kernel", "_int8_matmul_dequant_per_row_kernel", "_int8_matmul_lora_kernel")
+
+    def _compile_without_prefetch(kernels: tuple[str, ...]) -> bool:
+        """Leave Triton's prefetch pass out when these kernels are compiled for RTX 30 / 40 cards.
+
+        Since 3.8 that pass splits every 8-bit matmul step in two and carries the next half in
+        registers, one per byte. The kernel runs out of registers and keeps moving values to memory
+        and back (triton-lang/triton#12486). It only affects speed: the compiled arithmetic is the
+        same. Other kernels, and cards the pass isn't used on, compile as before.
+        """
+        try:
+            from triton._C.libtriton import passes
+            from triton.backends.nvidia.compiler import CUDABackend
+
+            add_prefetch, make_ttgir = passes.ttgpuir.add_prefetch, CUDABackend.make_ttgir
+        except (ImportError, AttributeError):
+            return False  # another Triton version without this pass
+        if getattr(make_ttgir, "_skips_prefetch", False):
+            return True
+        compiling = threading.local()
+
+        def add_prefetch_unless_skipped(pm):
+            if not getattr(compiling, "skip", False):
+                add_prefetch(pm)
+
+        def make_ttgir_checked(mod, *args, **kwargs):
+            source = str(mod)
+            compiling.skip = any(f"@{name}(" in source for name in kernels)
+            try:
+                return make_ttgir(mod, *args, **kwargs)
+            finally:
+                compiling.skip = False
+
+        make_ttgir_checked._skips_prefetch = True
+        passes.ttgpuir.add_prefetch = add_prefetch_unless_skipped
+        CUDABackend.make_ttgir = staticmethod(make_ttgir_checked)
+        return True
+
+    if not _compile_without_prefetch(_NO_PREFETCH):
+        logging.getLogger(__name__).debug("INT8 kernels: Triton's prefetch pass not found, nothing to leave out")
+
     @triton.jit
     def _quantize_rowwise_kernel(
         x_ptr,  # Input pointer (FP16/BF16)
@@ -313,6 +356,7 @@ if HAS_TRITON:
         A: [m, k] int8
         B: [n, k] int8 (Transposed physically or logically via strides)
         """
+        # Compiled without Triton's prefetch pass (_compile_without_prefetch)
         pid = tl.program_id(axis=0)
         num_pid_m = tl.cdiv(m, block_m)
         num_pid_n = tl.cdiv(n, block_n)
@@ -409,6 +453,7 @@ if HAS_TRITON:
         A: [m, k] int8, scale_a: [m, 1] per-row activation scales
         B: [n, k] int8, scale_b: [n, 1] per-row weight scales
         """
+        # Compiled without Triton's prefetch pass (_compile_without_prefetch)
         pid = tl.program_id(axis=0)
         num_pid_m = tl.cdiv(m, block_m)
         num_pid_n = tl.cdiv(n, block_n)
@@ -457,6 +502,83 @@ if HAS_TRITON:
         c_mask = (offs_am[:, None] < m) & (offs_bn[None, :] < n)
         tl.store(c_ptrs, c, mask=c_mask)
 
+    #: Columns of a LoRA multiplied at once inside the kernel (ranks are usually a multiple of it)
+    _RANK_BLOCK = 32
+
+    @triton.autotune(
+        configs=[
+            triton.Config({"block_m": 128, "block_n": 256, "block_k": 64, "group_size_m": 8}, num_stages=3, num_warps=8),
+            triton.Config({"block_m": 64, "block_n": 256, "block_k": 32, "group_size_m": 8}, num_stages=4, num_warps=4),
+            triton.Config({"block_m": 128, "block_n": 128, "block_k": 32, "group_size_m": 8}, num_stages=4, num_warps=4),
+            triton.Config({"block_m": 128, "block_n": 64, "block_k": 32, "group_size_m": 8}, num_stages=4, num_warps=4),
+            triton.Config({"block_m": 64, "block_n": 128, "block_k": 32, "group_size_m": 8}, num_stages=4, num_warps=4),
+        ],
+        key=["m", "n", "k", "rank"],
+    )
+    @triton.jit
+    def _int8_matmul_lora_kernel(
+        a_ptr, b_ptr, c_ptr, a_scale_ptr, b_scale_ptr, bias_ptr, h_ptr, u_ptr,
+        m, n, k, rank, gamma,
+        stride_am, stride_ak, stride_bk, stride_bn, stride_cm, stride_cn, stride_hm, stride_un,
+        block_m: tl.constexpr,
+        block_n: tl.constexpr,
+        block_k: tl.constexpr,
+        group_size_m: tl.constexpr,
+        rank_block: tl.constexpr,
+        has_bias: tl.constexpr,
+    ):
+        """
+        Computes: C = ((A * B) * (scale_a[:, None] * scale_b[None, :])) + (H @ U^T) * gamma + bias
+        A: [m, k] int8, B: [n, k] int8 with per-row scales; H: [m, rank], U: [n, rank] bf16 / fp16
+        """
+        # Compiled without Triton's prefetch pass (_compile_without_prefetch)
+        pid = tl.program_id(axis=0)
+        num_pid_m = tl.cdiv(m, block_m)
+        num_pid_n = tl.cdiv(n, block_n)
+        num_pid_in_group = group_size_m * num_pid_n
+        group_id = pid // num_pid_in_group
+        first_pid_m = group_id * group_size_m
+        actual_group_size_m = min(num_pid_m - first_pid_m, group_size_m)
+        pid_m = first_pid_m + (pid % actual_group_size_m)
+        pid_n = (pid % num_pid_in_group) // actual_group_size_m
+
+        offs_am = (pid_m * block_m + tl.arange(0, block_m)) % m
+        offs_bn = (pid_n * block_n + tl.arange(0, block_n)) % n
+        offs_k = tl.arange(0, block_k)
+        offs_am_i64 = offs_am.to(tl.int64)
+        a_ptrs = a_ptr + (offs_am_i64[:, None] * stride_am + offs_k[None, :] * stride_ak)
+        b_ptrs = b_ptr + (offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn)
+
+        accumulator = tl.zeros((block_m, block_n), dtype=tl.int32)
+        for k_idx in range(0, tl.cdiv(k, block_k)):
+            a = tl.load(a_ptrs, mask=offs_k[None, :] < k - k_idx * block_k, other=0)
+            b = tl.load(b_ptrs, mask=offs_k[:, None] < k - k_idx * block_k, other=0)
+            accumulator += tl.dot(a, b)
+            a_ptrs += block_k * stride_ak
+            b_ptrs += block_k * stride_bk
+
+        # The LoRA's second matmul for the same output tile
+        offs_r = tl.arange(0, rank_block)
+        h_ptrs = h_ptr + (offs_am_i64[:, None] * stride_hm + offs_r[None, :])
+        u_ptrs = u_ptr + (offs_r[:, None] + offs_bn[None, :] * stride_un)
+        lora = tl.zeros((block_m, block_n), dtype=tl.float32)
+        for r_idx in range(0, tl.cdiv(rank, rank_block)):
+            h = tl.load(h_ptrs, mask=offs_r[None, :] < rank - r_idx * rank_block, other=0.0)
+            u = tl.load(u_ptrs, mask=offs_r[:, None] < rank - r_idx * rank_block, other=0.0)
+            lora += tl.dot(h, u)
+            h_ptrs += rank_block
+            u_ptrs += rank_block
+
+        scale_a = tl.load(a_scale_ptr + offs_am)
+        scale_b = tl.load(b_scale_ptr + offs_bn)
+        c = accumulator.to(tl.float32) * (scale_a[:, None] * scale_b[None, :]) + lora * gamma
+        if has_bias:
+            c = c + tl.load(bias_ptr + offs_bn)[None, :]
+
+        c_ptrs = c_ptr + stride_cm * offs_am_i64[:, None] + stride_cn * offs_bn[None, :]
+        c_mask = (offs_am[:, None] < m) & (offs_bn[None, :] < n)
+        tl.store(c_ptrs, c, mask=c_mask)
+
     #: (kernel, layer shape, size class, dtypes) -> the launch settings autotuning picked
     _TUNED: dict = {}
 
@@ -469,7 +591,8 @@ if HAS_TRITON:
         don't depend on whether there are 4100 or 4300 rows, and they never change the result
         (the accumulation is in int32).
         """
-        key = (kernel, args["n"], args["k"], min(int(args["m"]).bit_length(), 11), args["c_ptr"].dtype, args["has_bias"])
+        key = (kernel, args["n"], args["k"], args.get("rank"), min(int(args["m"]).bit_length(), 11),
+               args["c_ptr"].dtype, args["has_bias"])
         config = _TUNED.get(key)
         if config is None:
             kernel[grid](**args)
@@ -576,6 +699,52 @@ if HAS_TRITON:
 
         return output.reshape(*orig_shape[:-1], n)
 
+    def int8_lora_linear(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        weight_scale: torch.Tensor,
+        bias: torch.Tensor | None,
+        h: torch.Tensor,
+        up: torch.Tensor,
+        gamma: float,
+        convrot_groupsize: int = 0,
+    ) -> torch.Tensor:
+        """``int8_linear(x, ...) + (h @ up.T) * gamma`` in one pass over the output.
+
+        On its own each half writes the whole output and a third pass adds them up; for the wide
+        layers those passes cost as much as a good part of the matmul. x: [..., K], weight: int8
+        [N, K], weight_scale: [N], h: [..., R], up: [N, R]. convrot_groupsize 0 = no rotation.
+        """
+        orig_shape = x.shape
+        x_2d = x.reshape(-1, x.shape[-1])
+        if convrot_groupsize:
+            hadamard = _build_hadamard(convrot_groupsize, device=x.device, dtype=x.dtype)
+            x_2d = _rotate_activation(x_2d, hadamard, convrot_groupsize)
+        x_int8, x_scale = triton_quantize_rowwise(x_2d)
+        h = h.reshape(-1, h.shape[-1]).contiguous()
+        up = up.to(h.dtype).contiguous()
+        m, k = x_int8.shape
+        n = weight.shape[0]
+        output = torch.empty((m, n), device=x.device, dtype=x.dtype)
+
+        def grid(meta):
+            return (triton.cdiv(m, meta["block_m"]) * triton.cdiv(n, meta["block_n"]),)
+
+        _launch(
+            _int8_matmul_lora_kernel, grid,
+            a_ptr=x_int8, b_ptr=weight, c_ptr=output, a_scale_ptr=x_scale,
+            b_scale_ptr=weight_scale.reshape(n).contiguous(), bias_ptr=x if bias is None else bias,
+            h_ptr=h, u_ptr=up,
+            m=m, n=n, k=k, rank=h.shape[1], gamma=float(gamma),
+            stride_am=x_int8.stride(0), stride_ak=x_int8.stride(1),
+            stride_bk=weight.stride(1), stride_bn=weight.stride(0),
+            stride_cm=output.stride(0), stride_cn=output.stride(1),
+            stride_hm=h.stride(0), stride_un=up.stride(0),
+            rank_block=_RANK_BLOCK, has_bias=bias is not None,
+        )
+        return output.reshape(*orig_shape[:-1], n)
+
 else:
     triton_quantize_rowwise = None
     int8_linear = None
+    int8_lora_linear = None

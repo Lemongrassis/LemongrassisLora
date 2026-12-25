@@ -66,8 +66,11 @@ def run(ctx: TrainingContext) -> None:
     # Final save
     final_path = ctx.output_dir / f"{args.output_name}.safetensors"
     # PPSF: the final output uses averaged weights
+    # (_save_adapter also writes the *_ema version when EMA is on)
+    from training.loop import _save_adapter
+
     with optimizer_eval_mode(ctx.optimizer):
-        ctx.injector.save(final_path)
+        _save_adapter(ctx, final_path)
     # Training is fully done -> supervisor queues the post-training eval (inline /
     # checkpoint-trigger eval has been removed; eval now always runs as an
     # independent job after training).

@@ -549,6 +549,7 @@
       },
       "int8_train_matmul": {
         "w8a8": "W8A8 — faster",
+        "w8a8_full": "W8A8 both ways — faster still",
         "w8a16": "W8A16 — more accurate"
       },
       "sample_base": {
@@ -661,7 +662,7 @@
       "batch_size": "Batch size",
       "grad_checkpoint": "Gradient checkpointing (saves VRAM, roughly +1/3 compute)",
       "grad_checkpoint_partial": "Blocks that fit into the free VRAM are not computed a second time. The number is found at the start of training and changes when other programs open or close. Faster steps, the trained weights are the same.",
-      "grad_checkpoint_skip_pct": "Upper limit: no more than this share of blocks runs without checkpointing. 100 means as many as fit into the VRAM. Lower it when other programs need the memory. Blocks offloaded to RAM stay checkpointed.",
+      "grad_checkpoint_skip_pct": "Upper limit: no more than this share of blocks runs without checkpointing. 100 means as many as fit into the VRAM. Lower it when other programs need the memory.",
       "grad_accum": "Gradient accumulation steps (effective batch = batch_size × grad_accum)",
       "learning_rate": "Learning rate. Automagic recommends 1e-6 (auto-applied on switch); Lion recommends AdamW lr / 3; Simplified AdEMAMix recommends AdamW lr × (1 − β1), i.e. 1e-6 at β1=0.99 (auto-applied on switch); Prodigy / PPSF require 1.0",
       "lr_scheduler": "How the learning rate changes over the run. Constant: it stays the same. Cosine: it eases down to the end. Cosine with warmup: a ramp-up first, then a smooth decay. Cosine with warm restarts: decays and restarts, each cycle longer than the last. Cosine with equal cycles: N identical cosine cycles, each can have its own peak. Constant with cosine decay: flat learning rate, then a smooth decay at the end. Polynomial decay: warmup, then (1 − progress)^power down to the floor (power 1 = linear). REX: warmup, then holds near the peak longer than linear and drops sharply at the end. REX with warm restarts (RAWR): several REX cycles with a warmup at the start of each; every next peak is lower by gamma and cycles can grow longer. Prodigy, PPSF, Automagic and SOAP-SF always use Constant.",
@@ -772,7 +773,7 @@
       "moss_block_modulation": "Give every block its own small offset to the shared per-noise-level shift / scale / gate. Anima has a separate modulation in each block, MOSS shares one; this restores per-depth, per-step control — e.g. richer palette on early steps, darker lines and deeper shadows on late ones. New weights: works in training, training samples and the studio's Generate; ComfyUI ignores them",
       "moss_block_modulation_rank": "Rank of each block's offset. Its input is just the timestep, so 2–8 is enough; it touches every block, so larger ranks can destabilise the model",
       "moss_image_tokens_only": "Apply the LoRA only to image tokens: the prompt is read exactly like the base model (text tokens and the text refiner are untouched), the LoRA changes only how the image is drawn. Cleaner style/content split and better prompt adherence. Works in training, training samples and Generate on a bf16 base; ComfyUI and an INT8 base apply it to all tokens",
-      "int8_train_matmul": "Krea2 INT8 ConvRot base only. W8A8 is faster: activations are also quantized to int8 for the int8 matmul, which adds noise in every layer. W8A16 is more accurate: the int8 weight is unpacked per layer and activations stay in bf16, so the forward pass and gradients are cleaner. Same memory, slower compute; with block swap the transfer is usually the bottleneck, so the speed gap is smaller. Also applies to training previews. No effect on bf16 / fp8 bases",
+      "int8_train_matmul": "Krea2 INT8 ConvRot base only. W8A8 is faster: activations are also quantized to int8 for the int8 matmul, which adds noise in every layer. Both ways: the backward pass runs in INT8 too, steps are shorter, the gradients are quantized as well. W8A16 is more accurate: the int8 weight is unpacked per layer and activations stay in bf16, so the forward pass and gradients are cleaner. Same memory, slower compute; with block swap the transfer is usually the bottleneck, so the speed gap is smaller. Also applies to training previews. No effect on bf16 / fp8 bases",
       "sample_base": "Which model the previews are drawn on. Same as training: the training base itself (Raw). Krea 2 Turbo: Turbo with the LoRA being trained, the way you will generate later — before each preview the base weights are replaced from the Turbo file, and after it they are read back from the training file and checked bit for bit. No extra VRAM or RAM, but each preview reads about twice the file size from disk (~27 GB for INT8 ConvRot)",
       "sample_turbo_path": "Turbo file. It must store weights the same way as the training base: krea2_turbo_int8_convrot for a Raw INT8 ConvRot base, Turbo fp8_scaled for Raw fp8_scaled, Turbo bf16 for Raw bf16. An incompatible file stops training at startup with the reason",
       "sample_turbo_lora": "Draw previews through a distilled Turbo LoRA, with the LoRA being trained on top: Euler sampler, Simple schedule and few steps, so previews are much faster. The base weights do not change. A preview needs about 1.2 GB more VRAM; if there isn't enough, the preview is skipped and training continues. The Turbo LoRA is not saved with the LoRA being trained",
@@ -888,7 +889,7 @@
       "muon_ns_steps": "Internal matrix adjustment iterations per Muon step. More costs time. Default: 5.",
       "muon_adjust_lr": "The default allows an AdamW-like starting learning rate. Original Muon requires separate tuning.",
       "riemannion_momentum": "How much Riemannion carries previous updates into the next one. Default: 0.9.",
-      "transformer_quantization": "Weight storage: none, ConvRot INT8 or qfloat8. On-load quantization requires BF16 source weights; compute precision is unchanged.",
+      "transformer_quantization": "How the model weights are stored during training. ConvRot INT8: less VRAM and faster steps, the LoRA itself keeps its normal precision. Works with LoRA, LoKr and LoHa without DoRA. A regular model is converted while loading, a ready INT8 file is recognised by itself.",
       "text_encoder_quantization": "Weight storage: none, ConvRot INT8 or qfloat8. On-load quantization requires BF16 source weights; compute precision is unchanged.",
       "caption_dropout": "Probability of training an image with an empty caption. Works with cached text; regularization captions are preserved. 0 = off.",
       "low_vram": "Save GPU memory with caching, gradient checkpointing, tiled VAE and automatic half-model block swapping when no swap count is set. Uses more RAM and can be slower.",

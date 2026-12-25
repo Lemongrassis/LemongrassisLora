@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from training.anti_fade import anti_fade_loss
 from training.tone_anchor import remove_error_mean
 from training.context import TrainingContext
+from training.idle_models import IdleModels
 from training.loss_weighting import compute_loss_weight
 from training.noise import make_noise, noise_params_from_args
 from training.observability import render_curve_panel
@@ -405,6 +406,9 @@ def run(ctx: TrainingContext) -> None:
             )
 
     bucket_switch = _BucketSwitchCacheRelease(ctx.device)
+    # VAE / text encoder in RAM while only the DiT works
+    if torch.device(ctx.device).type == "cuda":
+        ctx.idle_models = IdleModels(ctx)
     # Mid-epoch refresh of the automatic recovery point (0 = only at epoch ends):
     # pause and crash restarts resume from the freshest one, mid-epoch points
     # carry their batch offset so nothing is trained twice.
@@ -413,6 +417,8 @@ def run(ctx: TrainingContext) -> None:
 
     for epoch in range(ctx.start_epoch, args.epochs):
         ctx.current_epoch = epoch
+        if ctx.idle_models is not None:
+            ctx.idle_models.epoch_start()
         epoch_loss_sum = 0.0
         epoch_step_count = 0
         # Loss of the running accumulation group (what the chart shows is its mean, not

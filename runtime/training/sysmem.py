@@ -86,6 +86,20 @@ _RAM_BASE_BYTES = 4 * 1024**3
 _VRAM_BASE_BYTES = 3 * 1024**3
 
 
+def _folder_weight_bytes(path: str) -> int:
+    """Size of the weight files a model folder is loaded from.
+
+    The families share the text encoder folder: next to Anima's ``model.safetensors`` it can hold
+    another family's encoder as a single file of 10 GB. ``from_pretrained`` reads only
+    ``model*.safetensors`` (one file or shards), so only those count when they exist.
+    """
+    import os
+
+    files = [entry for entry in os.scandir(path) if entry.is_file()]
+    loaded = [e for e in files if e.name.startswith("model") and e.name.endswith(".safetensors")]
+    return sum(entry.stat().st_size for entry in loaded or files)
+
+
 def _file_bytes(paths) -> int:
     """Total size of the weight files to be read (the budget basis); nonexistent paths are ignored."""
     import os
@@ -95,9 +109,7 @@ def _file_bytes(paths) -> int:
         try:
             path = str(p)
             if os.path.isdir(path):
-                for entry in os.scandir(path):
-                    if entry.is_file():
-                        total += entry.stat().st_size
+                total += _folder_weight_bytes(path)
             elif path:
                 total += os.stat(path).st_size
         except OSError:
